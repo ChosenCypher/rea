@@ -35,7 +35,7 @@ The example maps a 32-bit ARM-state image at `0x8000`. For `arm` without
 For Cortex-M firmware, select the Thumb decoder with `architecture_variant`.
 See [ARM M-profile images](#arm-m-profile-images).
 
-`architecture` is one of `x86`, `x86_64`, `arm`, `arm64`, `6502`, `m68k`, or `8051`. `entry_point` is a
+`architecture` is one of `x86`, `x86_64`, `arm`, `arm64`, `powerpc`, `6502`, `m68k`, or `8051`. `entry_point` is a
 hexadecimal address of the form `0x…`. The complete file is mapped starting at
 that address, and Ghidra seeds an `entry` function there before auto-analysis.
 Raw ARM entries without `architecture_variant` and AArch64 entries must be
@@ -60,6 +60,7 @@ m68k and 8051 are big-endian and the others are little-endian.
 | x86_64       | `x86:LE:64:default`   | `gcc`            |
 | arm          | `ARM:LE:32:v7`        | `default`        |
 | arm64        | `AARCH64:LE:64:v8A`   | `default`        |
+| powerpc      | `PowerPC:BE:32:e500`  | `default`        |
 | 6502         | `6502:LE:16:default`  | `default`        |
 | m68k         | `68000:BE:32:default` | `default`        |
 | 8051         | `8051:BE:16:default`  | `default`        |
@@ -120,14 +121,16 @@ rea inspect /absolute/path/to/dump.bin --target-format raw-binary --architecture
 
 `architecture_variant` names the M profile and selects the Ghidra decoder:
 
-| architecture_variant | Profile            | language_id        | compiler_spec_id |
-| -------------------- | ------------------ | ------------------ | ---------------- |
-| `armv6-m`            | ARMv6-M            | `ARM:LE:32:Cortex` | `default`        |
-| `armv7-m`            | ARMv7-M            | `ARM:LE:32:Cortex` | `default`        |
-| `armv7e-m`           | ARMv7E-M           | `ARM:LE:32:Cortex` | `default`        |
-| `armv8-m.base`       | ARMv8-M Baseline   | `ARM:LE:32:v8-m`   | `default`        |
-| `armv8-m.main`       | ARMv8-M Mainline   | `ARM:LE:32:v8-m`   | `default`        |
-| `armv8.1-m.main`     | ARMv8.1-M Mainline | `ARM:LE:32:v8-m`   | `default`        |
+| architecture_variant | Profile               | language_id                | compiler_spec_id |
+| -------------------- | --------------------- | -------------------------- | ---------------- |
+| `armv6-m`            | ARMv6-M               | `ARM:LE:32:Cortex`         | `default`        |
+| `armv7-m`            | ARMv7-M               | `ARM:LE:32:Cortex`         | `default`        |
+| `armv7e-m`           | ARMv7E-M              | `ARM:LE:32:Cortex`         | `default`        |
+| `armv8-m.base`       | ARMv8-M Baseline      | `ARM:LE:32:v8-m`           | `default`        |
+| `armv8-m.main`       | ARMv8-M Mainline      | `ARM:LE:32:v8-m`           | `default`        |
+| `armv8.1-m.main`     | ARMv8.1-M Mainline    | `ARM:LE:32:v8-m`           | `default`        |
+| `e200-vle`           | PowerPC e200 (VLE)    | `PowerPC:BE:64:VLE-32addr` | `default`        |
+| `e200-booke`         | PowerPC e200 (Book E) | `PowerPC:BE:32:e500`       | `default`        |
 
 `ARM:LE:32:Cortex` is Ghidra's ARMv7 decoder with Thumb as the default state. It
 has no ARMv8-M encodings, such as the `MSPLIM` and `PSPLIM` system registers that
@@ -328,6 +331,97 @@ Windows Ghidra P0 does not admit 8051.
 
 There is no source-owned `verify:ghidra:8051` lane yet.
 
+## PowerPC e200 firmware (VLE and Book E)
+
+Big-endian 32-bit PowerPC e200 firmware images (such as MPC55xx/MPC56xx/MPC57xx
+ECU dumps) use 32-bit addresses and mix 16-bit and 32-bit VLE instructions or
+classic 32-bit Book E code. Open them with `format: "raw-binary"`,
+`architecture: "powerpc"`, `architecture_variant` (`e200-vle` or `e200-booke`),
+an explicit `base_address`, an explicit `entry_point`, and optional
+`memory_regions`:
+
+```bash
+rea inspect /absolute/path/to/ecu.bin \
+  --target-format raw-binary \
+  --architecture powerpc \
+  --architecture-variant e200-vle \
+  --base-address 0x0 \
+  --entry-point 0x65e68 \
+  --memory-regions '[{"name":"sram","address":"0x40000000","size":65536},{"name":"mmio","address":"0xfff00000","size":65536,"volatile":true}]' \
+  --provider ghidra --json
+```
+
+```json
+{
+  "name": "open_binary",
+  "arguments": {
+    "path": "/absolute/path/to/ecu.bin",
+    "format": "raw-binary",
+    "architecture": "powerpc",
+    "architecture_variant": "e200-vle",
+    "base_address": "0x0",
+    "entry_point": "0x65e68",
+    "memory_regions": [
+      {
+        "name": "sram",
+        "address": "0x40000000",
+        "size": 65536,
+        "kind": "uninitialized"
+      },
+      {
+        "name": "mmio",
+        "address": "0xfff00000",
+        "size": 65536,
+        "kind": "uninitialized",
+        "volatile": true
+      },
+      {
+        "name": "boot_booke",
+        "address": "0x800000",
+        "size": 4096,
+        "kind": "file",
+        "file_offset": 0,
+        "isa_mode": "booke"
+      }
+    ],
+    "provider_id": "ghidra"
+  }
+}
+```
+
+- **Decoding context**: `e200-vle` sets Ghidra's `vle` context register to `0x1`
+  (mixed 16/32-bit VLE, requiring 2-byte aligned entries); `e200-booke` sets
+  `vle` to `0x0` (classic 32-bit Book E, requiring 4-byte aligned entries).
+  Individual file-backed `memory_regions` may declare their own `isa_mode`
+  (`vle` or `booke`), and an entry inside such a region uses that region's
+  alignment and decoding context.
+- **Exact Ghidra language and compiler spec**: In stock Ghidra 12.2, `e200-vle`
+  defaults to `PowerPC:BE:64:VLE-32addr` (`default`, which includes `ppc_vle.sinc`
+  with 32-bit addressing) and `e200-booke` defaults to `PowerPC:BE:32:e500`
+  (`default`). Set `REA_GHIDRA_LANGUAGE_ID` and optionally
+  `REA_GHIDRA_COMPILER_SPEC_ID` to select any installed big-endian 32-bit-address
+  PowerPC language (for example `PowerPC:BE:32:VLE-e200`, `PowerPC:BE:32:e200`,
+  `PowerPC:BE:64:VLE-32addr`, or `PowerPC:BE:64:VLEALT-32addr`, with `default` or
+  `eabi`); REA checks the selection against the installed Ghidra language catalog
+  and commits it to the analysis profile.
+- **Existing Ghidra project copy**: On POSIX hosts, set `REA_GHIDRA_PROJECT_PATH`
+  (and `REA_GHIDRA_PROGRAM_NAME` when needed) to open an existing `.gpr`/`.rep`
+  project through a fingerprinted disposable copy (`-process -noanalysis -readOnly`)
+  without modifying the original project.
+- **Instruction inspection, P-code, and branch validation**:
+  `inspect_native_instruction` returns original bytes, instruction length,
+  operands, per-address `vle` decoder context, raw instruction `pcode`,
+  structured `branch_condition` facts, explicit `semantics` (`modeled`,
+  `unimplemented`, `opaque-callother`, `empty`, or `not-decoded` with bounded
+  `unlisted_bytes`), and `branch_validation` against the PowerPC VLE/Book E
+  instruction encoding. Evidence preserves the artifact SHA-256 and provider
+  version.
+- **Conditional VLE branch disagreements**: Rizin's Capstone-based PowerPC VLE
+  decoder currently decodes `se_bc` `BO16=0` encodings such as `e20a` (at
+  `0x65e68`) and `e207` (at `0x65f24`) as `se_beq`, whereas the PowerPC VLE ISA
+  and Ghidra decode them as `se_bne`. REA preserves both providers' outputs and
+  flags disagreements explicitly instead of normalizing them away.
+
 ## Limitations
 
 - Headers are not discovered from file bytes. REA does not guess load
@@ -336,9 +430,10 @@ There is no source-owned `verify:ghidra:8051` lane yet.
   [`inspect_firmware_architecture_candidates`](../guides/firmware/firmware-architecture-candidates.md)
   to inspect ranked CPU, endianness, and Cortex-M base-address candidates
   offline first.
-- Big-endian ARM is unsupported; m68k and 8051 are the big-endian families.
-  `architecture_variant` names only the ARM M profiles; no other processor of a
-  family, such as the 65C02 or ColdFire, can be selected.
+- Big-endian ARM is unsupported; PowerPC e200, m68k and 8051 are the big-endian
+  families. `architecture_variant` names ARM M profiles and PowerPC e200
+  (`e200-vle`, `e200-booke`); no other processor of a family, such as the 65C02
+  or ColdFire, can be selected.
 - An M-profile load maps one segment: the file at its base. SRAM, peripheral and
   system blocks are not created, and only the Reset vector is read. Ghidra's
   processor-defined vector labels are not applied, so other vectors are neither

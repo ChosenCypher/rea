@@ -1167,14 +1167,15 @@ RISC-V `csrr*`, Xtensa `rsr`/`wsr`, MIPS `mfc0`/`mtc0`, x86 `in`/`out` and
 
 For other headerless images (embedded firmware without ELF/Mach-O/PE/MZ
 headers), open with `format: "raw-binary"`, `architecture` (`x86`, `x86_64`,
-`arm`, `arm64`, `6502`, `m68k`, or `8051`), and `entry_point` (`0x` hex). File offset 0 is mapped at
+`arm`, `arm64`, `powerpc`, `6502`, `m68k`, or `8051`), and `entry_point` (`0x` hex). File offset 0 is mapped at
 that address. Hopper and IDA refuse this interpretation; Ghidra uses
-`BinaryLoader` with a generic language: big-endian for `m68k` and `8051`,
-little-endian otherwise. For a Cortex-M dump, add `architecture_variant` (`armv6-m`,
-`armv7-m`, `armv7e-m`, `armv8-m.base`, `armv8-m.main` or `armv8.1-m.main`)
+`BinaryLoader` with a generic language: big-endian for `powerpc`, `m68k` and `8051`,
+little-endian otherwise. Add `architecture_variant` (`armv6-m`,
+`armv7-m`, `armv7e-m`, `armv8-m.base`, `armv8-m.main`, `armv8.1-m.main`,
+`e200-vle` or `e200-booke`)
 and `base_address`, which maps file offset 0 separately; each requires the
-other. Omit `entry_point` to take Reset from the vector table, adding
-`vector_table_address` when a header precedes it. An odd entry is refused.
+other. For Cortex-M dumps, omit `entry_point` to take Reset from the vector table, adding
+`vector_table_address` when a header precedes it; an odd entry is refused. For PowerPC e200 dumps, pass an explicit `entry_point` and optional `memory_regions` (uninitialized SRAM/MMIO or file-backed regions with optional `vle`/`booke` `isa_mode`), and optionally select an exact installed Ghidra language/cspec via `REA_GHIDRA_LANGUAGE_ID`/`REA_GHIDRA_COMPILER_SPEC_ID` or an existing `.gpr` project copy via `REA_GHIDRA_PROJECT_PATH`.
 Results report canonical addresses (`0x08000000` as `0x8000000`) and treat an
 omitted `vector_table_address` as one at the base; when your exact spelling
 matters, save your request beside the Evidence, together with its
