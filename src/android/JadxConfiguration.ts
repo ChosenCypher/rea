@@ -293,7 +293,8 @@ const projectConfigurationFailure = (
     {
       cause,
       userMessage: cause.message,
-      remediationAction: jadxFailureRemediation(cause.kind),
+      remediationAction:
+        cause.remediation ?? jadxFailureRemediation(cause.kind),
       diagnostics: {
         ...facts,
         failure_kind: cause.kind,

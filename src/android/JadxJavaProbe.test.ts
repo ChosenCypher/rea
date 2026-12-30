@@ -224,6 +224,49 @@ it("surfaces process-observation admission failures accurately instead of blamin
       expect(result.error.remediation).not.toMatch(
         /java --list-modules|JAVA_HOME/u,
       );
+    const projectedFailure: unknown = await validateJadxConfiguration(
+      {
+        jar: "/unused/engine.jar",
+        java: "/opt/homebrew/opt/openjdk@25/bin/java",
+        jvmArguments: [],
+      },
+      {},
+      "inspect_android_package",
+      {
+        resourceOwner: resources.owner,
+        launcher: async () => {
+          throw new ProcessAdmissionError("baseline_unavailable", {
+            ps_command: "/bin/ps",
+            ps_source: "system",
+          });
+        },
+      },
+    ).catch((cause: unknown) => cause);
+    expect(projectedFailure).toBeInstanceOf(AnalysisError);
+    if (!(projectedFailure instanceof AnalysisError)) throw projectedFailure;
+    const projected = projectAnalysisError(projectedFailure);
+    expect(projected).toMatchObject({
+      code: "capability_unavailable",
+      remediation: {
+        action: expect.stringMatching(
+          /Host process ownership observation failed \(baseline_unavailable\)/u,
+        ),
+      },
+      details: {
+        diagnostics: {
+          process_error_code: "baseline_unavailable",
+          process_observation_failure: {
+            boundary: "process-ownership",
+            admission_code: "baseline_unavailable",
+            ps_command: "/bin/ps",
+            ps_source: "system",
+          },
+        },
+      },
+    });
+    expect(projected.remediation?.action).not.toMatch(
+      /java --list-modules|JAVA_HOME/u,
+    );
   } finally {
     prepare.mockRestore();
     await resources.close();

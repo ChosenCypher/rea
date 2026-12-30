@@ -100,6 +100,9 @@ const projectRefusal = (
     {
       cause,
       userMessage: failure.message,
+      ...(failure.remediation === undefined
+        ? {}
+        : { remediationAction: failure.remediation }),
       diagnostics: {
         ...facts,
         failure_kind: failure.kind,
