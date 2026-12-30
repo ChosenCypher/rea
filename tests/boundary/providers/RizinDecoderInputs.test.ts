@@ -8,6 +8,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import { expect, it } from "vitest";
 
 import { REVERSE_ENGINEERING_TOOL_CONTRACTS } from "../../../src/contracts/reverseEngineeringToolContracts.js";
+import { comparePowerPcBranchProviders } from "../../../src/domain/native/powerpcVleBranch.js";
 import { rizinInputSchema } from "../../../src/domain/reverseEngineering.js";
 import { rizinCommandLimitations } from "../../../src/rizin/RizinCommand.js";
 import { parseMcpToolError } from "../../fixtures/mcpToolError.js";
@@ -305,6 +306,93 @@ it.skipIf(rizin === undefined)(
     for (const [plugin, widths] of declared)
       for (const width of widths)
         expect(admitted.has(width), `${plugin} declares ${width}`).toBe(true);
+  },
+);
+
+it.skipIf(rizin === undefined)(
+  `preserves Rizin PowerPC VLE conditional branch disagreement verbatim for e20a and e207 (${banner})`,
+  async () => {
+    const image = Buffer.alloc(0xc0, 0x00);
+    image.writeUInt16BE(0xe20a, 0x00);
+    image.writeUInt16BE(0xe207, 0xbc);
+    const { lines } = await runRizin(
+      {
+        command: "e cfg.bigendian=true; pi 1 @ 0x65e68; pi 1 @ 0x65f24",
+        asm_arch: "ppc",
+        asm_bits: 32,
+        asm_cpu: "vle",
+        base_address: "0x65e68",
+      },
+      image,
+    );
+    expect(lines).toHaveLength(2);
+    const [firstDisasm, secondDisasm] = lines;
+    const firstMnemonic = (firstDisasm ?? "").trim().split(/\s+/u)[0] ?? "";
+    const secondMnemonic = (secondDisasm ?? "").trim().split(/\s+/u)[0] ?? "";
+    expect(firstMnemonic).toBe("se_beq");
+    expect(secondMnemonic).toBe("se_beq");
+
+    const comparison65e68 = comparePowerPcBranchProviders({
+      address: "0x65e68",
+      bytes: "e20a",
+      isaMode: "vle",
+      observations: [
+        {
+          provider: "rizin",
+          providerVersion: banner,
+          mnemonic: firstMnemonic,
+          rawDisassembly: firstDisasm ?? null,
+          targetAddress: "0x65e7c",
+        },
+        {
+          provider: "ghidra",
+          providerVersion: "12.2",
+          mnemonic: "se_bne",
+          rawDisassembly: "se_bne 0x00065e7c",
+          targetAddress: "0x65e7c",
+        },
+      ],
+    });
+    expect(comparison65e68).toMatchObject({
+      providers_agree: false,
+      isa_decode: { mnemonic: "se_bne", target_address: "0x65e7c" },
+    });
+    expect(comparison65e68?.providers[0]).toMatchObject({
+      provider: "rizin",
+      mnemonic: "se_beq",
+      isa_agreement: "disagrees",
+    });
+
+    const comparison65f24 = comparePowerPcBranchProviders({
+      address: "0x65f24",
+      bytes: "e207",
+      isaMode: "vle",
+      observations: [
+        {
+          provider: "rizin",
+          providerVersion: banner,
+          mnemonic: secondMnemonic,
+          rawDisassembly: secondDisasm ?? null,
+          targetAddress: "0x65f32",
+        },
+        {
+          provider: "ghidra",
+          providerVersion: "12.2",
+          mnemonic: "se_bne",
+          rawDisassembly: "se_bne 0x00065f32",
+          targetAddress: "0x65f32",
+        },
+      ],
+    });
+    expect(comparison65f24).toMatchObject({
+      providers_agree: false,
+      isa_decode: { mnemonic: "se_bne", target_address: "0x65f32" },
+    });
+    expect(comparison65f24?.providers[0]).toMatchObject({
+      provider: "rizin",
+      mnemonic: "se_beq",
+      isa_agreement: "disagrees",
+    });
   },
 );
 

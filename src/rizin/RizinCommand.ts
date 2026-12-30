@@ -66,6 +66,12 @@ export const rizinCommandLimitations = (
     : [
         "REA does not confirm that Rizin applied the selected asm_* values. Rizin uses another arch or bits value when it cannot apply one, at most reporting it on stderr, and e asm.cpu echoes any value, so compare it with e asm.cpu=?.",
       ]),
+  ...(input.asm_arch?.toLowerCase() === "ppc" &&
+  input.asm_cpu?.toLowerCase() === "vle"
+    ? [
+        "Rizin's Capstone-based PowerPC VLE decoder can disagree with the PowerPC VLE ISA and Ghidra on conditional branches (for example decoding se_bc BO16=0 encodings such as e20a and e207 as se_beq instead of se_bne). REA preserves Rizin's raw output verbatim without normalizing disagreements; verify conditional branches against raw bytes and Ghidra P-code.",
+      ]
+    : []),
   ...(input.base_address === undefined
     ? []
     : [
