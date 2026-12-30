@@ -13,11 +13,14 @@ import {
   GHIDRA_VARIANT_LANGUAGES,
   GHIDRA_VARIANT_LIMITATIONS,
   ghidraRawBinaryLanguage,
+  ghidraRawBinaryLanguageOverrideUnsupportedReason,
   ghidraRawBinaryLimitations,
+  ghidraRawMemoryRegionPlanFile,
 } from "./GhidraRawBinaryLanguage.js";
 import {
-  ARCHITECTURE_VARIANT_NAMES,
+  ARM_M_PROFILE_VARIANT_NAMES,
   ARCHITECTURE_VARIANTS,
+  POWERPC_E200_VARIANTS,
 } from "../domain/architectureVariant.js";
 import type { RawBinaryLoad } from "../domain/binaryTargetTypes.js";
 import {
@@ -86,7 +89,7 @@ describe("raw-binary Ghidra language binding", () => {
 });
 
 describe("raw-binary variant Ghidra binding", () => {
-  it.each(ARCHITECTURE_VARIANT_NAMES)(
+  it.each(ARM_M_PROFILE_VARIANT_NAMES)(
     "binds %s to its little-endian ARM decoder and Thumb entry context",
     (variant) => {
       const row = ARCHITECTURE_VARIANTS[variant];
@@ -102,10 +105,234 @@ describe("raw-binary variant Ghidra binding", () => {
       });
     },
   );
+  it.each(POWERPC_E200_VARIANTS)(
+    "binds %s to big-endian 32-bit-addressed PowerPC with explicit vle context",
+    (variant) => {
+      const row = ARCHITECTURE_VARIANTS[variant];
+      expect(ghidraRawBinaryLanguage(row.architecture, variant)).toEqual({
+        languageId:
+          variant === "e200-vle"
+            ? "PowerPC:BE:64:VLE-32addr"
+            : "PowerPC:BE:32:e500",
+        compilerSpecId: "default",
+        defaultAddressSpace: "ram",
+      });
+      expect(GHIDRA_RAW_ENTRY_CONTEXT[row.isaMode]).toMatchObject({
+        register: "vle",
+        value: variant === "e200-vle" ? "0x1" : "0x0",
+        mode: "set",
+      });
+    },
+  );
+  it("supports exact Ghidra language and compiler-spec overrides for PowerPC e200", () => {
+    const rawLoad = admittedRawLoad({
+      architecture: "powerpc",
+      architectureVariant: "e200-vle",
+      baseAddress: "0x0",
+      entryPoint: "0x65e68",
+      fileBytes: 0x80000,
+    });
+    const target = {
+      ...fixtureRawBinaryLoadImage().target,
+      architecture: "powerpc" as const,
+      availableArchitectures: ["powerpc"] as const,
+      rawLoad,
+    };
+    expect(
+      ghidraRawBinaryLanguageOverrideUnsupportedReason(target, {
+        languageId: "PowerPC:BE:32:VLE-e200",
+        compilerSpecId: "eabi",
+      }),
+    ).toBeNull();
+    expect(
+      ghidraRawBinaryLanguageOverrideUnsupportedReason(target, {
+        languageId: "PowerPC:BE:64:VLE-32addr",
+        compilerSpecId: "default",
+      }),
+    ).toBeNull();
+    expect(
+      ghidraRawBinaryLanguageOverrideUnsupportedReason(target, {
+        languageId: "PowerPC:LE:64:A2ALT",
+      }),
+    ).not.toBeNull();
+    expect(
+      ghidraRawBinaryLanguage("powerpc", "e200-vle", {
+        languageId: "PowerPC:BE:32:VLE-e200",
+        compilerSpecId: "eabi",
+      }),
+    ).toEqual({
+      languageId: "PowerPC:BE:32:VLE-e200",
+      compilerSpecId: "eabi",
+      defaultAddressSpace: "ram",
+    });
+  });
+  it("formats a bounded Ghidra memory-region plan file for e200 firmware", () => {
+    const rawLoad = admittedRawLoad({
+      architecture: "powerpc",
+      architectureVariant: "e200-vle",
+      baseAddress: "0x0",
+      entryPoint: "0x100",
+      fileBytes: 0x1000,
+      memoryRegions: [
+        {
+          name: "boot",
+          address: "0x800000",
+          size: 0x100,
+          kind: "file",
+          file_offset: 0,
+          isa_mode: "booke",
+        },
+        {
+          name: "mmio",
+          address: "0xfff00000",
+          size: 0x1000,
+          kind: "uninitialized",
+          volatile: true,
+        },
+      ],
+    });
+    expect(ghidraRawMemoryRegionPlanFile(rawLoad.memoryRegions!, "vle")).toBe(
+      "plan 1 2 vle\n" +
+        "region boot file 0x800000 0x100 0x0 r-x- booke\n" +
+        "region mmio uninitialized 0xfff00000 0x1000 - rw-v default\n",
+    );
+  });
+  it("attests PowerPC e200 load image with exact language override, vle context, and memory regions", () => {
+    const bytes = Buffer.alloc(0x100, 0x00);
+    bytes.writeUInt16BE(0xe20a, 0x40);
+    const rawLoad = admittedRawLoad({
+      architecture: "powerpc",
+      architectureVariant: "e200-vle",
+      baseAddress: "0x65e28",
+      entryPoint: "0x65e68",
+      fileBytes: bytes.length,
+      memoryRegions: [
+        {
+          name: "sram",
+          address: "0x40000000",
+          size: 0x10000,
+          kind: "uninitialized",
+        },
+        {
+          name: "boot_mirror",
+          address: "0x800000",
+          size: 0x40,
+          kind: "file",
+          file_offset: 0,
+          isa_mode: "booke",
+        },
+      ],
+    });
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    const sliceDigest = createHash("sha256")
+      .update(bytes.subarray(0, 0x40))
+      .digest("hex");
+    const override = {
+      languageId: "PowerPC:BE:32:VLE-e200",
+      compilerSpecId: "eabi",
+    };
+    const attested = attestGhidraRawBinaryLoadImage(
+      { sha256: digest, bytes: bytes.length, regionSha256: [sliceDigest] },
+      {
+        path: "/tmp/e200.bin",
+        sha256: digest,
+        kind: "executable",
+        format: "raw-binary",
+        architecture: "powerpc",
+        availableArchitectures: ["powerpc"],
+        rawLoad,
+      },
+      {
+        executable_format: "Raw Binary",
+        language_id: "PowerPC:BE:32:VLE-e200",
+        compiler_spec_id: "eabi",
+        image_base: "0x0",
+        default_address_space: "ram",
+        source_files: [
+          {
+            name: "e200.bin",
+            size: bytes.length,
+            original_sha256: digest,
+            modified_sha256: digest,
+          },
+        ],
+        mappings: [
+          {
+            block: "ram",
+            start: "0x65e28",
+            end: "0x65f27",
+            address_space: "ram",
+            initialized: true,
+            loaded: true,
+            overlay: false,
+            readable: true,
+            writable: true,
+            executable: true,
+            length: bytes.length,
+            source_file_index: 0,
+            file_offset: 0,
+            sha256: digest,
+          },
+          {
+            block: "boot_mirror",
+            start: "0x800000",
+            end: "0x80003f",
+            address_space: "ram",
+            initialized: true,
+            loaded: true,
+            overlay: false,
+            readable: true,
+            writable: false,
+            executable: true,
+            length: 0x40,
+            source_file_index: 0,
+            file_offset: 0,
+            sha256: sliceDigest,
+          },
+          {
+            block: "sram",
+            start: "0x40000000",
+            end: "0x4000ffff",
+            address_space: "ram",
+            initialized: false,
+            loaded: true,
+            overlay: false,
+            readable: true,
+            writable: true,
+            executable: false,
+            length: 0x10000,
+            source_file_index: null,
+            file_offset: null,
+            sha256: null,
+          },
+        ],
+        relocations: [],
+        entry_points: ["0x65e68"],
+        entry_context: [
+          {
+            address: "0x65e68",
+            registers: [{ name: "vle", value_hex: "0x1" }],
+          },
+        ],
+      },
+      override,
+    );
+    expect(attested.ok).toBe(true);
+    if (!attested.ok) throw new Error(attested.error);
+    expect(attested.value).toMatchObject({
+      status: "verified",
+      layout: "segments",
+      architecture: "powerpc",
+      architecture_variant: "e200-vle",
+      language_id: "PowerPC:BE:32:VLE-e200",
+      compiler_spec_id: "eabi",
+      target_sha256: digest,
+    });
+  });
   it("keeps the generic ARM decoder when no variant is named", () => {
     expect(ghidraRawBinaryLanguage("arm").languageId).toBe("ARM:LE:32:v7");
   });
-  it.each(ARCHITECTURE_VARIANT_NAMES)(
+  it.each(ARM_M_PROFILE_VARIANT_NAMES)(
     "reports Ghidra's low-overhead-loop flow only for armv8.1-m.main: %s",
     (variant) => {
       const loopFlow = (text: string) => text.includes("low-overhead-loop");

@@ -279,7 +279,7 @@ public final class ReaGhidraBridge extends HeadlessScript {
     private static final String UNSTRUCTURED_PTRSUB_DIAGNOSTIC = "PTRSUB off of non structured pointer type";
     private ValueFlowLimits valueFlowLimits = defaultValueFlowLimits();
     private List<String> entryContextRegisters = List.of();
-    private static final Set<String> ENTRY_CONTEXT_REGISTERS = Set.of("TMode");
+    private static final Set<String> ENTRY_CONTEXT_REGISTERS = Set.of("TMode", "vle");
     private static final int MAX_DECOMPILE_TIMEOUT_SECONDS = Integer.MAX_VALUE / 1000;
     private final ReaGhidraExtensions analysisExtensions = new ReaGhidraExtensions();
     private static AddressSpace sessionDefaultAddressSpace;
@@ -311,7 +311,7 @@ public final class ReaGhidraBridge extends HeadlessScript {
                 .getBoolean("REA DOS COM prepared", false)) {
             throw new IllegalStateException("REA DOS COM entry/context preparation failed");
         }
-        if (currentProgram.getExecutableFormat().equals("Raw Binary")) {
+        if (!existingProject && currentProgram.getExecutableFormat().equals("Raw Binary")) {
             boolean dosCom = currentProgram.getLanguageID().getIdAsString()
                 .equals("x86:LE:16:Real Mode");
             String preparation = dosCom ? "REA DOS COM prepared" : "REA raw binary prepared";
@@ -2360,13 +2360,19 @@ public final class ReaGhidraBridge extends HeadlessScript {
         result.add("procedure", function == null ? JsonNull.INSTANCE : GSON.toJsonTree(canonicalAddress(function.getEntryPoint())));
         result.addProperty("architecture", currentProgram.getLanguageID().getIdAsString());
         result.addProperty("mode", currentProgram.getLanguage().getLanguageDescription().getVariant());
-        if (currentProgram.getLanguageID().getIdAsString().startsWith("MIPS:") ||
-            currentProgram.getLanguageID().getIdAsString().startsWith("ARM:")) {
+        String languageId = currentProgram.getLanguageID().getIdAsString();
+        boolean observedDecoderContext = false;
+        if (languageId.startsWith("MIPS:") ||
+            languageId.startsWith("ARM:") ||
+            languageId.startsWith("PowerPC:")) {
             JsonArray decoderContext = new JsonArray();
-            String regName = currentProgram.getLanguageID().getIdAsString().startsWith("MIPS:") ? "ISA_MODE" : "TMode";
+            String regName = languageId.startsWith("MIPS:")
+                ? "ISA_MODE"
+                : languageId.startsWith("ARM:") ? "TMode" : "vle";
             var modeRegister = currentProgram.getRegister(regName);
             if (modeRegister != null) {
                 var modeValue = currentProgram.getProgramContext().getValue(modeRegister, address, false);
+                if (modeValue != null) observedDecoderContext = true;
                 JsonObject context = new JsonObject();
                 context.addProperty("register", modeRegister.getName());
                 context.add("value", modeValue == null ? JsonNull.INSTANCE : GSON.toJsonTree(modeValue.toString()));
@@ -2383,13 +2389,15 @@ public final class ReaGhidraBridge extends HeadlessScript {
         flow.addProperty("kind", "unavailable");
         flow.addProperty("conditional", false);
         flow.addProperty("computed", false);
+        List<String> semanticNotes = new ArrayList<>();
         if (instruction == null) {
             Instruction containing = currentProgram.getListing().getInstructionContaining(address);
             boolean inMemory = currentProgram.getMemory().contains(address);
             Data containingData = inMemory && containing == null
                 ? currentProgram.getListing().getDefinedDataContaining(address) : null;
-            result.addProperty("status", !inMemory ? "outside-memory" : containing != null
-                ? "not-instruction-boundary" : containingData != null ? "data" : "not-in-listing");
+            String status = !inMemory ? "outside-memory" : containing != null
+                ? "not-instruction-boundary" : containingData != null ? "data" : "not-in-listing";
+            result.addProperty("status", status);
             if (inMemory && containing == null && containingData != null) {
                 JsonObject parentData = new JsonObject();
                 parentData.addProperty("address", canonicalAddress(containingData.getAddress()));
@@ -2407,10 +2415,40 @@ public final class ReaGhidraBridge extends HeadlessScript {
                 containingInstruction.addProperty("provenance", "ghidra-listing");
                 result.add("containing_instruction", containingInstruction);
             }
+            if (status.equals("not-in-listing")) {
+                MemoryBlock block = currentProgram.getMemory().getBlock(address);
+                if (block != null && block.isInitialized()) {
+                    long available = block.getEnd().subtract(address) + 1;
+                    int toRead = (int) Math.min(4L, Math.max(0L, available));
+                    if (toRead > 0) {
+                        try {
+                            byte[] rawBytes = new byte[toRead];
+                            int count = currentProgram.getMemory().getBytes(address, rawBytes);
+                            if (count > 0) {
+                                result.addProperty(
+                                    "unlisted_bytes",
+                                    java.util.HexFormat.of().formatHex(rawBytes, 0, count)
+                                );
+                            }
+                        } catch (Exception ignored) {
+                            result.add("unlisted_bytes", JsonNull.INSTANCE);
+                        }
+                    }
+                }
+                JsonObject semantics = new JsonObject();
+                semantics.addProperty("status", "not-decoded");
+                semantics.add("unimplemented_opcodes", new JsonArray());
+                semantics.add("callother_ops", new JsonArray());
+                JsonArray notes = new JsonArray();
+                notes.add("Address is in memory with no listed instruction; encoding may be unsupported by the selected Ghidra language or unreached by disassembly.");
+                semantics.add("notes", notes);
+                result.add("semantics", semantics);
+            }
             for (String key : List.of("bytes", "length", "mnemonic", "raw_disassembly")) result.add(key, JsonNull.INSTANCE);
         } else {
             result.addProperty("status", "decoded");
-            result.addProperty("bytes", java.util.HexFormat.of().formatHex(instruction.getBytes()));
+            String bytesHex = java.util.HexFormat.of().formatHex(instruction.getBytes());
+            result.addProperty("bytes", bytesHex);
             result.addProperty("length", instruction.getLength());
             result.addProperty("mnemonic", instruction.getMnemonicString());
             result.addProperty("raw_disassembly", instruction.toString());
@@ -2420,19 +2458,132 @@ public final class ReaGhidraBridge extends HeadlessScript {
             listingFlow.addProperty("value", type.getName());
             flowEvidence.add(listingFlow);
             boolean decodedReturn = false;
-            for (PcodeOp operation : instruction.getPcode()) {
-                if (operation.getOpcode() != PcodeOp.RETURN) continue;
-                decodedReturn = true;
-                JsonObject returnEvidence = new JsonObject();
-                returnEvidence.addProperty("source", "ghidra-instruction-pcode");
-                returnEvidence.addProperty("value", operation.getMnemonic());
-                flowEvidence.add(returnEvidence);
+            PcodeOp[] operations = instruction.getPcode();
+            JsonArray pcodeArray = new JsonArray();
+            JsonArray unimplementedOpcodes = new JsonArray();
+            JsonArray callotherOps = new JsonArray();
+            PcodeOp firstConditionalBranch = null;
+            int firstConditionalBranchIndex = -1;
+            for (int opIndex = 0; opIndex < operations.length; opIndex++) {
+                PcodeOp operation = operations[opIndex];
+                if (operation.getOpcode() == PcodeOp.RETURN) {
+                    decodedReturn = true;
+                    JsonObject returnEvidence = new JsonObject();
+                    returnEvidence.addProperty("source", "ghidra-instruction-pcode");
+                    returnEvidence.addProperty("value", operation.getMnemonic());
+                    flowEvidence.add(returnEvidence);
+                }
+                if (operation.getOpcode() == PcodeOp.CBRANCH && firstConditionalBranch == null) {
+                    firstConditionalBranch = operation;
+                    firstConditionalBranchIndex = opIndex;
+                }
+                if (operation.getOpcode() == PcodeOp.UNIMPLEMENTED) {
+                    unimplementedOpcodes.add(instruction.getMnemonicString());
+                }
+                if (operation.getOpcode() == PcodeOp.CALLOTHER) {
+                    String userOpName = null;
+                    if (operation.getNumInputs() > 0 && operation.getInput(0).isConstant()) {
+                        userOpName = currentProgram.getLanguage().getUserDefinedOpName((int) operation.getInput(0).getOffset());
+                    }
+                    callotherOps.add(userOpName != null && !userOpName.isEmpty() ? userOpName : "CALLOTHER");
+                }
+                JsonObject opJson = new JsonObject();
+                opJson.addProperty("index", opIndex);
+                opJson.addProperty("opcode", operation.getMnemonic());
+                opJson.add("output", operation.getOutput() == null ? JsonNull.INSTANCE : varnodeToJson(operation.getOutput()));
+                JsonArray inputsJson = new JsonArray();
+                for (int inIndex = 0; inIndex < operation.getNumInputs(); inIndex++) {
+                    inputsJson.add(varnodeToJson(operation.getInput(inIndex)));
+                }
+                opJson.add("inputs", inputsJson);
+                pcodeArray.add(opJson);
             }
+            result.add("pcode", pcodeArray);
+            JsonObject semantics = new JsonObject();
+            String semanticStatus;
+            if (unimplementedOpcodes.size() > 0) {
+                semanticStatus = "unimplemented";
+                semanticNotes.add(
+                    "Instruction " + instruction.getMnemonicString() + " (" + bytesHex + ") emits UNIMPLEMENTED P-code; semantics are unsupported by this Ghidra language."
+                );
+            } else if (callotherOps.size() > 0) {
+                semanticStatus = "opaque-callother";
+                semanticNotes.add(
+                    "Instruction " + instruction.getMnemonicString() + " emits CALLOTHER user-defined P-code operations whose full hardware semantics are opaque."
+                );
+            } else if (operations.length == 0) {
+                semanticStatus = "empty";
+                semanticNotes.add(
+                    "Instruction " + instruction.getMnemonicString() + " produced no P-code operations; it may be a no-op or lack modeled SLEIGH semantics."
+                );
+            } else {
+                semanticStatus = "modeled";
+            }
+            semantics.addProperty("status", semanticStatus);
+            semantics.add("unimplemented_opcodes", unimplementedOpcodes);
+            semantics.add("callother_ops", callotherOps);
+            semantics.add("notes", GSON.toJsonTree(semanticNotes));
+            result.add("semantics", semantics);
             flow.addProperty("kind", type.isCall() ? "call" : type.isJump() ? "jump" : decodedReturn ? "return" : type.isTerminal() ? "terminal" : "fallthrough");
             flow.addProperty("conditional", type.isConditional());
             flow.addProperty("computed", type.isComputed());
             Address[] direct = type.isComputed() ? instruction.getDefaultFlows() : instruction.getFlows();
             for (Address target : direct) destinations.add(canonicalAddress(target));
+            if (type.isConditional()) {
+                JsonObject branchCondition = new JsonObject();
+                branchCondition.addProperty("mnemonic", instruction.getMnemonicString());
+                branchCondition.add("condition", JsonNull.INSTANCE);
+                branchCondition.add("sense", JsonNull.INSTANCE);
+                branchCondition.add("cr_field", JsonNull.INSTANCE);
+                branchCondition.add("cr_bit", JsonNull.INSTANCE);
+                Set<String> directTargets = new LinkedHashSet<>();
+                for (Address target : direct) directTargets.add(canonicalAddress(target));
+                Address fallThrough = instruction.getFallThrough();
+                String fallThroughAddress = fallThrough == null ? null : canonicalAddress(fallThrough);
+                if (firstConditionalBranch != null && firstConditionalBranch.getNumInputs() > 1) {
+                    branchCondition.add("pcode_condition_varnode", varnodeToJson(firstConditionalBranch.getInput(1)));
+                    branchCondition.addProperty("pcode_cbranch_op_index", firstConditionalBranchIndex);
+                    Varnode cbranchDest = firstConditionalBranch.getInput(0);
+                    String cbranchTarget = null;
+                    String polarity = "other";
+                    if (cbranchDest.isConstant()) {
+                        long skipTarget = firstConditionalBranchIndex + cbranchDest.getOffset();
+                        boolean skipsBranch = false;
+                        if (skipTarget >= operations.length) {
+                            for (int nextIndex = firstConditionalBranchIndex + 1; nextIndex < operations.length; nextIndex++) {
+                                int nextOpcode = operations[nextIndex].getOpcode();
+                                if (nextOpcode == PcodeOp.BRANCH || nextOpcode == PcodeOp.BRANCHIND ||
+                                    nextOpcode == PcodeOp.CALL || nextOpcode == PcodeOp.CALLIND) {
+                                    skipsBranch = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (skipsBranch) polarity = "branch-not-taken-fallthrough";
+                    } else if (cbranchDest.getAddress().isMemoryAddress()) {
+                        cbranchTarget = canonicalAddress(cbranchDest.getAddress());
+                        if (directTargets.contains(cbranchTarget)) {
+                            polarity = "branch-taken";
+                        } else if (fallThroughAddress != null && cbranchTarget.equals(fallThroughAddress)) {
+                            polarity = "branch-not-taken-fallthrough";
+                        }
+                    }
+                    branchCondition.add("pcode_cbranch_target", cbranchTarget == null ? JsonNull.INSTANCE : GSON.toJsonTree(cbranchTarget));
+                    branchCondition.addProperty("pcode_condition_polarity", polarity);
+                    branchCondition.addProperty("source", "ghidra-instruction-pcode");
+                } else {
+                    branchCondition.add("pcode_condition_varnode", JsonNull.INSTANCE);
+                    branchCondition.add("pcode_cbranch_op_index", JsonNull.INSTANCE);
+                    branchCondition.add("pcode_cbranch_target", JsonNull.INSTANCE);
+                    branchCondition.add("pcode_condition_polarity", JsonNull.INSTANCE);
+                    branchCondition.addProperty("source", "ghidra-listing");
+                }
+                branchCondition.add(
+                    "target_address",
+                    direct.length > 0 ? GSON.toJsonTree(canonicalAddress(direct[0])) : JsonNull.INSTANCE
+                );
+                result.add("branch_condition", branchCondition);
+            }
             for (Reference reference : instruction.getReferencesFrom()) references.add(instructionReference(reference));
             for (int index = 0; index < instruction.getNumOperands(); index++) {
                 JsonObject operand = new JsonObject();
@@ -2478,11 +2629,28 @@ public final class ReaGhidraBridge extends HeadlessScript {
             for (Reference reference : orderedIncoming) incomingReferences.add(instructionReference(reference));
             result.add("incoming_references", incomingReferences);
         }
-        List<String> limitations = new ArrayList<>(List.of("Operand components are Ghidra Listing decoder tokens; effective memory base/index/displacement roles and per-instruction context mode are unavailable. The mode field is the program language variant."));
+        List<String> limitations = new ArrayList<>(List.of(
+            observedDecoderContext
+                ? "Operand components are Ghidra Listing decoder tokens; effective memory base/index/displacement roles are unavailable. The mode field is the program language variant; per-address decoder context is reported in decoder_context."
+                : "Operand components are Ghidra Listing decoder tokens; effective memory base/index/displacement roles and per-instruction context mode are unavailable. The mode field is the program language variant."
+        ));
         if (result.get("status").getAsString().equals("not-in-listing")) limitations.add("No listed instruction or defined data covers this in-memory address. REA did not attempt a decode; the memory may be uninitialized or contain valid instructions.");
         if (flow.get("kind").getAsString().equals("terminal")) limitations.add("No RETURN operation was observed in the provider's instruction p-code; terminal classification remains generic.");
+        for (String note : semanticNotes) limitations.add(note);
         result.add("limitations", GSON.toJsonTree(limitations));
         return result;
+    }
+
+    private JsonObject varnodeToJson(Varnode varnode) {
+        JsonObject value = new JsonObject();
+        Address address = varnode.getAddress();
+        value.addProperty("space", address.getAddressSpace().getName());
+        value.addProperty("address", "0x" + Long.toUnsignedString(varnode.getOffset(), 16));
+        value.addProperty("size", varnode.getSize());
+        Register register = varnode.isRegister() ? currentProgram.getRegister(varnode) : null;
+        value.add("register", register == null ? JsonNull.INSTANCE : GSON.toJsonTree(register.getName()));
+        value.add("value", varnode.isConstant() ? GSON.toJsonTree("0x" + Long.toUnsignedString(varnode.getOffset(), 16)) : JsonNull.INSTANCE);
+        return value;
     }
 
     private JsonObject resolveNativeCallTargets(JsonObject params) throws Exception {

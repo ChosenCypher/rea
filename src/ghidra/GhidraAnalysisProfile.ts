@@ -50,6 +50,7 @@ import {
 import {
   GHIDRA_RAW_ENTRY_CONTEXT,
   ghidraRawBinaryLanguage,
+  ghidraRawBinaryLanguageOverrideUnsupportedReason,
   ghidraVariantProcessorLabels,
 } from "./GhidraRawBinaryLanguage.js";
 import { isLegacyRawLoad, rawLoadIdentity } from "../domain/rawBinary.js";
@@ -227,19 +228,19 @@ export const resolveGhidraAnalysisProfile = async (
     );
   }
   if (target.format === "raw-binary") {
-    if (languageOverride !== undefined)
+    const overrideReason = ghidraRawBinaryLanguageOverrideUnsupportedReason(
+      target,
+      languageOverride,
+    );
+    if (overrideReason !== null && languageOverride !== undefined)
       return Promise.resolve(
-        err(
-          languageOverrideConflict(
-            languageOverride,
-            "Processor or compiler specification overrides cannot replace the admitted raw-binary import.",
-          ),
-        ),
+        err(languageOverrideConflict(languageOverride, overrideReason)),
       );
     const { rawLoad } = target;
     const language = ghidraRawBinaryLanguage(
       target.architecture,
       rawLoad.architectureVariant,
+      languageOverride,
     );
     const identity = rawLoadIdentity(rawLoad);
     const processorLabels = ghidraVariantProcessorLabels(
@@ -251,8 +252,9 @@ export const resolveGhidraAnalysisProfile = async (
           ...binaryLoaderPolicy(target, installation),
           loader: "BinaryLoader",
           language_id: language.languageId,
-          compiler_spec_id: language.compilerSpecId,
-          language_selection: "caller-supplied",
+          compiler_spec_id: language.compilerSpecId ?? "language-default",
+          language_selection:
+            languageOverride === undefined ? "caller-supplied" : "configured",
           ...(identity === undefined
             ? { entry_point: rawLoad.entryPoint }
             : { raw_load: identity }),
@@ -598,11 +600,20 @@ export const existingGhidraAnalysisProfile = (
   project: JsonValue,
 ) => {
   const mipsElf = ghidraMipsProfileParameters(target).mips_elf;
+  const rawIdentity =
+    target.format === "raw-binary"
+      ? rawLoadIdentity(target.rawLoad)
+      : undefined;
   return createAnalysisProfile(provider, {
     target_kind: target.kind,
     target_format: target.format,
     architecture: target.architecture ?? null,
     ...(mipsElf === undefined ? {} : { mips_elf: mipsElf }),
+    ...(target.format === "raw-binary"
+      ? rawIdentity === undefined
+        ? { entry_point: target.rawLoad.entryPoint }
+        : { raw_load: rawIdentity }
+      : {}),
     import_mode: "existing-project-private-copy",
     ...sharedAnalysisSemantics(),
     selected_project_relationship_coverage: "prior-analysis-unknown",

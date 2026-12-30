@@ -6,7 +6,7 @@ import type {
   RawBinaryLoad,
 } from "../domain/binaryTargetTypes.js";
 import {
-  ARCHITECTURE_VARIANT_NAMES,
+  ARM_M_PROFILE_VARIANT_NAMES,
   type ArchitectureVariant,
 } from "../domain/architectureVariant.js";
 import {
@@ -20,6 +20,8 @@ import {
   ghidraProfileInstallationHost as host,
 } from "./GhidraInstallation.fixture.js";
 import { GhidraProvider } from "./GhidraProvider.js";
+import { existingGhidraAnalysisProfile } from "./GhidraAnalysisProfile.js";
+import { GHIDRA_PROVIDER_IDENTITY } from "./GhidraProviderMetadata.js";
 import { ghidraProducerIdentity } from "./GhidraProducerIdentity.js";
 import { createAnalysisProfile } from "../domain/analysisProfile.js";
 import { packagedSourcesDigest } from "../filesystem/ProducerIdentity.js";
@@ -197,7 +199,7 @@ describe("M-profile raw-binary analysis profile", () => {
       expect(legacy.parameters).not.toHaveProperty(key);
   });
 
-  it.each(ARCHITECTURE_VARIANT_NAMES)(
+  it.each(ARM_M_PROFILE_VARIANT_NAMES)(
     "commits the %s decoder, Thumb entry context and raw_load",
     async (variant) => {
       const committed = await profile(reset(variant));
@@ -286,5 +288,113 @@ describe("M-profile raw-binary analysis profile", () => {
       expect(coordinates(other)).toEqual(coordinates(base));
     expect(coordinates(movedBase)).not.toEqual(coordinates(base));
     expect(coordinates(v8m)).not.toEqual(coordinates(base));
+  });
+});
+
+describe("PowerPC e200 raw-binary analysis profile", () => {
+  const e200Profile = async (
+    load: RawBinaryLoad,
+    overrides: Parameters<typeof configFor>[0] = {},
+  ) => {
+    const provider = new GhidraProvider(
+      configFor(overrides),
+      silentLogger,
+      {},
+      host,
+    );
+    const resolved = await provider.resolveAnalysisProfile({
+      path: "/tmp/e200.bin",
+      sha256: "b".repeat(64),
+      kind: "executable",
+      format: "raw-binary",
+      architecture: "powerpc",
+      availableArchitectures: ["powerpc"],
+      rawLoad: load,
+    });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok || resolved.value.profile === null)
+      throw new Error("expected committed e200 profile");
+    return resolved.value.profile;
+  };
+
+  it("commits e200-vle and e200-booke decoding context and memory regions", async () => {
+    const vle = await e200Profile(
+      admittedRawLoad({
+        architecture: "powerpc",
+        architectureVariant: "e200-vle",
+        baseAddress: "0x0",
+        entryPoint: "0x65e68",
+        fileBytes: 0x80000,
+        memoryRegions: [{ name: "sram", address: "0x40000000", size: 0x10000 }],
+      }),
+    );
+    expect(vle.parameters).toMatchObject({
+      language_id: "PowerPC:BE:64:VLE-32addr",
+      compiler_spec_id: "default",
+      language_selection: "caller-supplied",
+      entry_context: "powerpc-vle-1-before-analysis",
+      raw_load: {
+        base_address: "0x0",
+        architecture_variant: "e200-vle",
+        memory_regions: [expect.objectContaining({ name: "sram" })],
+      },
+    });
+    const booke = await e200Profile(
+      admittedRawLoad({
+        architecture: "powerpc",
+        architectureVariant: "e200-booke",
+        baseAddress: "0x0",
+        entryPoint: "0x65e68",
+        fileBytes: 0x80000,
+      }),
+    );
+    expect(booke.parameters).toMatchObject({
+      entry_context: "powerpc-vle-0-before-analysis",
+    });
+    expect(booke.digest).not.toBe(vle.digest);
+  });
+
+  it("commits existing-project disposable-copy profile for PowerPC e200 raw firmware", () => {
+    const load = admittedRawLoad({
+      architecture: "powerpc",
+      architectureVariant: "e200-vle",
+      baseAddress: "0x0",
+      entryPoint: "0x65e68",
+      fileBytes: 0x80000,
+    });
+    const committed = existingGhidraAnalysisProfile(
+      {
+        path: "/tmp/e200.bin",
+        sha256: "b".repeat(64),
+        kind: "executable",
+        format: "raw-binary",
+        architecture: "powerpc",
+        availableArchitectures: ["powerpc"],
+        rawLoad: load,
+      },
+      { ...GHIDRA_PROVIDER_IDENTITY, version: "12.2" },
+      {
+        configured_path: "/tmp/ecu.gpr",
+        project_path: "/tmp",
+        project_name: "ecu",
+        program_name: "e200.bin",
+        sha256: "c".repeat(64),
+      },
+    );
+    expect(committed.provider.version).toBe("12.2");
+    expect(committed.parameters).toMatchObject({
+      target_format: "raw-binary",
+      architecture: "powerpc",
+      import_mode: "existing-project-private-copy",
+      raw_load: {
+        architecture_variant: "e200-vle",
+        base_address: "0x0",
+      },
+      existing_project: {
+        project_name: "ecu",
+        program_name: "e200.bin",
+        sha256: "c".repeat(64),
+      },
+    });
   });
 });

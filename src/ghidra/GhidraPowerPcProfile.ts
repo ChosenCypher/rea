@@ -40,6 +40,7 @@ export const ghidraPowerPcUnsupportedReason = (
     return null;
   const missingMetadata =
     "PowerPC analysis requires ELF header metadata; a family name alone does not select a processor variant.";
+  if (target.format === "raw-binary") return null;
   if (target.format !== "elf") return missingMetadata;
   const metadata = target.powerpc;
   if (metadata === undefined) return missingMetadata;
@@ -56,10 +57,14 @@ export const ghidraPowerPcUnsupportedReason = (
 export const ghidraPowerPcLanguage = (
   target: BinaryTarget,
 ): GhidraLanguageOverride | undefined => {
-  if (target.kind !== "executable" || target.architecture !== "powerpc")
+  if (
+    target.kind !== "executable" ||
+    target.architecture !== "powerpc" ||
+    target.format !== "elf"
+  )
     return undefined;
-  const metadata = target.format === "elf" ? target.powerpc : undefined;
-  return metadata?.elfClass === 64
+  const metadata = target.powerpc;
+  return metadata.elfClass === 64
     ? GHIDRA_POWERPC64_LANGUAGES[metadata.byteOrder]
     : GHIDRA_POWERPC_LANGUAGE;
 };

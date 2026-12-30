@@ -27,6 +27,11 @@ import {
   nativeInstructionSchema,
   nativeCallTargetsSchema,
 } from "../domain/native/nativeInstruction.js";
+import {
+  classifyPowerPcBranchMnemonic,
+  validatePowerPcBranchObservation,
+} from "../domain/native/powerpcVleBranch.js";
+import type { PowerPcIsaMode } from "../domain/architectureVariant.js";
 import { attributeNativeReferenceTarget } from "../domain/native/nativeReferenceMmio.js";
 import { isCortexMLanguageId } from "./GhidraLanguageIds.js";
 
@@ -369,10 +374,32 @@ const ghidraInstruction = nativeInstructionSchema
             "Ghidra containing instruction must enclose the queried byte in the same address space",
         });
     }
+    const branch = value.branch_condition;
+    if (branch !== undefined) {
+      const hasVarnode = branch.pcode_condition_varnode !== null;
+      const hasIndex = branch.pcode_cbranch_op_index !== null;
+      const hasPolarity = branch.pcode_condition_polarity !== null;
+      if (hasVarnode !== hasIndex || hasVarnode !== hasPolarity)
+        context.addIssue({
+          code: "custom",
+          path: ["branch_condition", "pcode_condition_polarity"],
+          message:
+            "Ghidra branch_condition P-code varnode, CBRANCH index, and polarity must all be present or all null",
+        });
+      if (
+        branch.pcode_cbranch_op_index !== null &&
+        value.pcode !== undefined &&
+        value.pcode[branch.pcode_cbranch_op_index]?.opcode !== "CBRANCH"
+      )
+        context.addIssue({
+          code: "custom",
+          path: ["branch_condition", "pcode_cbranch_op_index"],
+          message:
+            "Ghidra branch_condition pcode_cbranch_op_index must reference a CBRANCH operation in pcode",
+        });
+    }
   })
   .transform((instruction) => {
-    // Attribution is derived here only. A raw provider `mmio` is dropped
-    // first so it can never pass through on an unattributed reference.
     const attribute = (reference: (typeof instruction.references)[number]) => {
       const { mmio: _providerMmio, ...provider } = reference;
       const mmio = attributeNativeReferenceTarget(
@@ -381,14 +408,100 @@ const ghidraInstruction = nativeInstructionSchema
       );
       return mmio === undefined ? provider : { ...provider, mmio };
     };
+    const { branch_validation: _providerValidation, ...cleanInstruction } =
+      instruction;
+    let branchValidation:
+      | ReturnType<typeof validatePowerPcBranchObservation>
+      | undefined;
+    let branchCondition = cleanInstruction.branch_condition;
+    const extraLimitations: string[] = [];
+    if (
+      cleanInstruction.architecture.startsWith("PowerPC:BE:") &&
+      cleanInstruction.status === "decoded" &&
+      cleanInstruction.bytes !== null
+    ) {
+      const vleContext = cleanInstruction.decoder_context?.find(
+        (entry) => entry.register === "vle",
+      )?.value;
+      const isaMode: PowerPcIsaMode =
+        vleContext === "1" || vleContext === "0x1"
+          ? "vle"
+          : vleContext === "0" || vleContext === "0x0"
+            ? "booke"
+            : cleanInstruction.length === 2 ||
+                cleanInstruction.mnemonic?.startsWith("se_") === true ||
+                cleanInstruction.mnemonic?.startsWith("e_") === true
+              ? "vle"
+              : "booke";
+      const validated = validatePowerPcBranchObservation({
+        address: cleanInstruction.address,
+        bytes: cleanInstruction.bytes,
+        isaMode,
+        providerMnemonic: cleanInstruction.mnemonic,
+        providerTarget: cleanInstruction.flow.direct_destinations[0] ?? null,
+      });
+      if (validated !== null) {
+        branchValidation = validated;
+        if (branchCondition !== undefined) {
+          const providerCondition = classifyPowerPcBranchMnemonic(
+            branchCondition.mnemonic,
+          );
+          const providerSense =
+            providerCondition === "lt" ||
+            providerCondition === "gt" ||
+            providerCondition === "eq" ||
+            providerCondition === "so"
+              ? "true"
+              : providerCondition === "ge" ||
+                  providerCondition === "le" ||
+                  providerCondition === "ne" ||
+                  providerCondition === "ns"
+                ? "false"
+                : providerCondition === "dnz"
+                  ? "ctr-nonzero"
+                  : providerCondition === "dz"
+                    ? "ctr-zero"
+                    : branchCondition.sense;
+          branchCondition = {
+            ...branchCondition,
+            condition: providerCondition ?? branchCondition.condition,
+            sense: providerSense,
+            cr_field:
+              validated.agreement === "agrees"
+                ? validated.isa_decode.cr_field
+                : branchCondition.cr_field,
+            cr_bit:
+              validated.agreement === "agrees"
+                ? validated.isa_decode.cr_bit
+                : branchCondition.cr_bit,
+          };
+        }
+        if (validated.agreement === "disagrees") {
+          for (const disagreement of validated.disagreements) {
+            extraLimitations.push(disagreement.reason);
+          }
+        }
+      }
+    }
     return {
-      ...instruction,
-      references: instruction.references.map(attribute),
-      ...(instruction.incoming_references
+      ...cleanInstruction,
+      ...(branchCondition === undefined
+        ? {}
+        : { branch_condition: branchCondition }),
+      ...(branchValidation === undefined
+        ? {}
+        : { branch_validation: branchValidation }),
+      references: cleanInstruction.references.map(attribute),
+      ...(cleanInstruction.incoming_references
         ? {
-            incoming_references: instruction.incoming_references.map(attribute),
+            incoming_references:
+              cleanInstruction.incoming_references.map(attribute),
           }
         : {}),
+      limitations:
+        extraLimitations.length === 0
+          ? cleanInstruction.limitations
+          : [...cleanInstruction.limitations, ...extraLimitations],
     };
   });
 

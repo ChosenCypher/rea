@@ -253,10 +253,16 @@ export interface GhidraExistingProject {
 
 export interface GhidraRawBinaryImport {
   readonly languageId: string;
-  readonly compilerSpecId: string;
+  readonly compilerSpecId?: string;
   readonly baseAddr: string;
   readonly entryPoint: string;
-  readonly entryContext?: { readonly register: string; readonly value: string };
+  readonly entryContext?: {
+    readonly register: string;
+    readonly value: string;
+    readonly mode?: "assert" | "set";
+  };
+  readonly regionPlanFile?: string;
+  readonly regionPlanPath?: string;
   readonly applyProcessorLabels?: false;
 }
 
@@ -485,6 +491,18 @@ export class GhidraHeadlessLauncher implements GhidraLauncher {
         })}\n`,
         platform,
       );
+      let rawRegionPlanPath: string | undefined;
+      if (this.options.rawBinary?.regionPlanFile !== undefined) {
+        rawRegionPlanPath = join(
+          dirname(paths.descriptorPath),
+          "raw-memory-regions.txt",
+        );
+        await writeGhidraRuntimeFile(
+          rawRegionPlanPath,
+          this.options.rawBinary.regionPlanFile,
+          platform,
+        );
+      }
       if (this.options.gamecubeDol !== undefined) {
         gamecubeDolSectionPath = join(
           dirname(paths.descriptorPath),
@@ -573,7 +591,14 @@ export class GhidraHeadlessLauncher implements GhidraLauncher {
           : { dosMz: this.options.dosMz }),
         ...(this.options.rawBinary === undefined
           ? {}
-          : { rawBinary: this.options.rawBinary }),
+          : {
+              rawBinary: {
+                ...this.options.rawBinary,
+                ...(rawRegionPlanPath === undefined
+                  ? {}
+                  : { regionPlanPath: rawRegionPlanPath }),
+              },
+            }),
         ...(this.options.elfImageBase === undefined
           ? {}
           : { elfImageBase: this.options.elfImageBase }),
@@ -1237,8 +1262,9 @@ export const ghidraHeadlessArguments = (
                         : []),
                       "-processor",
                       rawBinary.languageId,
-                      "-cspec",
-                      rawBinary.compilerSpecId,
+                      ...(rawBinary.compilerSpecId === undefined
+                        ? []
+                        : ["-cspec", rawBinary.compilerSpecId]),
                     ]),
         ]
       : ["-process", existing.programName]),
@@ -1277,7 +1303,10 @@ export const ghidraHeadlessArguments = (
           rawBinary.entryPoint,
           rawBinary.entryContext === undefined
             ? "language-default"
-            : `${rawBinary.entryContext.register}=${rawBinary.entryContext.value}`,
+            : `${rawBinary.entryContext.mode === "set" ? "set:" : ""}${rawBinary.entryContext.register}=${rawBinary.entryContext.value}`,
+          ...(rawBinary.regionPlanPath === undefined
+            ? []
+            : [rawBinary.regionPlanPath]),
         ]),
     ...(gamecubeDol === undefined
       ? []

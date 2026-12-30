@@ -2017,4 +2017,69 @@ describe("Ghidra disabled analyzers file", () => {
       expect(emptyBatchArg).not.toContain("ReaGhidraAnalysisOptions.java");
     },
   );
+
+  it("passes PowerPC e200 exact language/cspec, set:vle context, and region plan to ReaGhidraPrepareRaw", () => {
+    const args = ghidraHeadlessArguments({
+      platform: "linux",
+      projectRoot: "/tmp/project",
+      targetPath: "/tmp/ecu.bin",
+      bridgeScriptPath: "/opt/rea/bridge/ghidra/ReaGhidraBridge.java",
+      descriptorPath: "/tmp/session.json",
+      ghidraLogPath: "/tmp/ghidra.log",
+      scriptLogPath: "/tmp/script.log",
+      rawBinary: {
+        languageId: "PowerPC:BE:32:VLE-e200",
+        compilerSpecId: "eabi",
+        baseAddr: "0x0",
+        entryPoint: "0x65e68",
+        entryContext: { register: "vle", value: "0x1", mode: "set" },
+        regionPlanPath: "/tmp/raw-memory-regions.txt",
+        applyProcessorLabels: false,
+      },
+    });
+    expect(args).toEqual(
+      expect.arrayContaining([
+        "-loader",
+        "BinaryLoader",
+        "-loader-baseAddr",
+        "0x0",
+        "-loader-applyLabels",
+        "false",
+        "-processor",
+        "PowerPC:BE:32:VLE-e200",
+        "-cspec",
+        "eabi",
+        "-preScript",
+        "/opt/rea/bridge/ghidra/ReaGhidraPrepareRaw.java",
+        "PowerPC:BE:32:VLE-e200",
+        "0x0",
+        "0x65e68",
+        "set:vle=0x1",
+        "/tmp/raw-memory-regions.txt",
+      ]),
+    );
+  });
+
+  it("omits -cspec when PowerPC e200 override uses language-default compiler spec", () => {
+    const args = ghidraHeadlessArguments({
+      platform: "linux",
+      projectRoot: "/tmp/project",
+      targetPath: "/tmp/ecu.bin",
+      bridgeScriptPath: "/opt/rea/bridge/ghidra/ReaGhidraBridge.java",
+      descriptorPath: "/tmp/session.json",
+      ghidraLogPath: "/tmp/ghidra.log",
+      scriptLogPath: "/tmp/script.log",
+      rawBinary: {
+        languageId: "PowerPC:BE:64:VLE-32addr",
+        baseAddr: "0x0",
+        entryPoint: "0x65e68",
+        entryContext: { register: "vle", value: "0x0", mode: "set" },
+        applyProcessorLabels: false,
+      },
+    });
+    expect(args).toContain("-processor");
+    expect(args).toContain("PowerPC:BE:64:VLE-32addr");
+    expect(args).not.toContain("-cspec");
+    expect(args).toContain("set:vle=0x0");
+  });
 });

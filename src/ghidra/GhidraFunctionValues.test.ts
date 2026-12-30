@@ -1170,3 +1170,371 @@ describe("Ghidra instruction reference MMIO attribution", () => {
     }
   });
 });
+
+describe("PowerPC e200 VLE instruction inspection, P-code, and branch validation", () => {
+  const vleInstruction = (
+    address: string,
+    bytes: string,
+    mnemonic: string,
+    target: string,
+    semantics?: Readonly<Record<string, JsonValue>>,
+  ) => ({
+    address,
+    status: "decoded",
+    procedure: "0x65e60",
+    architecture: "PowerPC:BE:32:e500",
+    mode: "e500",
+    decoder_context: [
+      { register: "vle", value: "1", source: "ghidra-program-context" },
+    ],
+    bytes,
+    length: bytes.length / 2,
+    mnemonic,
+    raw_disassembly: `${mnemonic} ${target}`,
+    pcode: [
+      {
+        index: 0,
+        opcode: "BOOL_NEGATE",
+        output: {
+          space: "unique",
+          address: "0x1000",
+          size: 1,
+          register: null,
+          value: null,
+        },
+        inputs: [
+          {
+            space: "register",
+            address: "0x202",
+            size: 1,
+            register: "cr0eq",
+            value: null,
+          },
+        ],
+      },
+      {
+        index: 1,
+        opcode: "CBRANCH",
+        output: null,
+        inputs: [
+          {
+            space: "ram",
+            address: target,
+            size: 4,
+            register: null,
+            value: null,
+          },
+          {
+            space: "unique",
+            address: "0x1000",
+            size: 1,
+            register: null,
+            value: null,
+          },
+        ],
+      },
+    ],
+    semantics: semantics ?? {
+      status: "modeled",
+      unimplemented_opcodes: [],
+      callother_ops: [],
+      notes: [],
+    },
+    branch_condition: {
+      mnemonic,
+      condition: null,
+      sense: null,
+      cr_field: null,
+      cr_bit: null,
+      pcode_condition_varnode: {
+        space: "unique",
+        address: "0x1000",
+        size: 1,
+        register: null,
+        value: null,
+      },
+      pcode_cbranch_op_index: 1,
+      pcode_cbranch_target: target,
+      pcode_condition_polarity: "branch-taken",
+      target_address: target,
+      source: "ghidra-instruction-pcode",
+    },
+    operands: [
+      {
+        index: 0,
+        raw: target,
+        provider_type: 16,
+        components: [
+          { kind: "address", text: target, value: target, bit_width: null },
+        ],
+        memory_addressing: "unavailable",
+      },
+    ],
+    flow: {
+      kind: "jump",
+      conditional: true,
+      computed: false,
+      direct_destinations: [target],
+      classification_evidence: [
+        { source: "ghidra-listing-flow-type", value: "CONDITIONAL_JUMP" },
+      ],
+    },
+    references: [],
+    incoming_references: [],
+    limitations: [
+      "Operand components are Ghidra Listing decoder tokens; effective memory base/index/displacement roles are unavailable. The mode field is the program language variant; per-address decoder context is reported in decoder_context.",
+    ],
+  });
+
+  it("validates Ghidra se_bne with P-code, bytes, length, and branch condition for e20a and e207", () => {
+    for (const [address, bytes, target] of [
+      ["0x65e68", "e20a", "0x65e7c"],
+      ["0x65f24", "e207", "0x65f32"],
+    ] as const) {
+      const parsed = parseGhidraFunctionResult(
+        "inspect_native_instruction",
+        vleInstruction(address, bytes, "se_bne", target),
+      );
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) throw parsed.error;
+      expect(parsed.value.value).toMatchObject({
+        address,
+        bytes,
+        length: 2,
+        mnemonic: "se_bne",
+        decoder_context: [{ register: "vle", value: "1" }],
+        semantics: { status: "modeled" },
+        branch_condition: {
+          mnemonic: "se_bne",
+          condition: "ne",
+          sense: "false",
+          cr_field: 0,
+          cr_bit: "eq",
+          pcode_cbranch_op_index: 1,
+          pcode_cbranch_target: target,
+          pcode_condition_polarity: "branch-taken",
+          target_address: target,
+          source: "ghidra-instruction-pcode",
+        },
+        branch_validation: {
+          agreement: "agrees",
+          provider_mnemonic: "se_bne",
+          isa_decode: {
+            encoding: "se_bc",
+            mnemonic: "se_bne",
+            target_address: target,
+          },
+          disagreements: [],
+        },
+      });
+    }
+  });
+
+  it("preserves inverted fallthrough CBRANCH polarity alongside taken target_address for Ghidra PowerPC VLE se_bne", () => {
+    const base = vleInstruction("0x65e68", "e20a", "se_bne", "0x65e7c");
+    const parsed = parseGhidraFunctionResult("inspect_native_instruction", {
+      ...base,
+      pcode: [
+        {
+          index: 0,
+          opcode: "INT_EQUAL",
+          output: {
+            space: "unique",
+            address: "0xda500",
+            size: 1,
+            register: null,
+            value: null,
+          },
+          inputs: [
+            {
+              space: "unique",
+              address: "0xd7600",
+              size: 1,
+              register: null,
+              value: null,
+            },
+            {
+              space: "const",
+              address: "0x0",
+              size: 1,
+              register: null,
+              value: "0x0",
+            },
+          ],
+        },
+        {
+          index: 1,
+          opcode: "CBRANCH",
+          output: null,
+          inputs: [
+            {
+              space: "ram",
+              address: "0x65e6a",
+              size: 4,
+              register: null,
+              value: null,
+            },
+            {
+              space: "unique",
+              address: "0xda500",
+              size: 1,
+              register: null,
+              value: null,
+            },
+          ],
+        },
+        {
+          index: 2,
+          opcode: "BRANCH",
+          output: null,
+          inputs: [
+            {
+              space: "ram",
+              address: "0x65e7c",
+              size: 4,
+              register: null,
+              value: null,
+            },
+          ],
+        },
+      ],
+      branch_condition: {
+        ...base.branch_condition,
+        pcode_condition_varnode: {
+          space: "unique",
+          address: "0xda500",
+          size: 1,
+          register: null,
+          value: null,
+        },
+        pcode_cbranch_op_index: 1,
+        pcode_cbranch_target: "0x65e6a",
+        pcode_condition_polarity: "branch-not-taken-fallthrough",
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw parsed.error;
+    expect(parsed.value.value).toMatchObject({
+      branch_condition: {
+        mnemonic: "se_bne",
+        condition: "ne",
+        sense: "false",
+        cr_field: 0,
+        cr_bit: "eq",
+        pcode_cbranch_op_index: 1,
+        pcode_cbranch_target: "0x65e6a",
+        pcode_condition_polarity: "branch-not-taken-fallthrough",
+        target_address: "0x65e7c",
+        source: "ghidra-instruction-pcode",
+      },
+      limitations: [
+        "Operand components are Ghidra Listing decoder tokens; effective memory base/index/displacement roles are unavailable. The mode field is the program language variant; per-address decoder context is reported in decoder_context.",
+      ],
+    });
+    const invalidIndex = parseGhidraFunctionResult(
+      "inspect_native_instruction",
+      {
+        ...base,
+        branch_condition: {
+          ...base.branch_condition,
+          pcode_cbranch_op_index: 0,
+        },
+      },
+    );
+    expect(invalidIndex.ok).toBe(false);
+  });
+
+  it("preserves provider disagreement when se_beq is reported for e20a without rewriting mnemonic", () => {
+    const parsed = parseGhidraFunctionResult(
+      "inspect_native_instruction",
+      vleInstruction("0x65e68", "e20a", "se_beq", "0x65e7c"),
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw parsed.error;
+    const value = parsed.value.value as unknown as {
+      readonly mnemonic: string;
+      readonly branch_condition: { readonly condition: string };
+      readonly branch_validation: {
+        readonly agreement: string;
+        readonly provider_mnemonic: string;
+        readonly isa_decode: { readonly mnemonic: string };
+        readonly disagreements: readonly { readonly field: string }[];
+      };
+      readonly limitations: readonly string[];
+    };
+    expect(value.mnemonic).toBe("se_beq");
+    expect(value.branch_condition.condition).toBe("eq");
+    expect(value.branch_validation).toMatchObject({
+      agreement: "disagrees",
+      provider_mnemonic: "se_beq",
+      isa_decode: { mnemonic: "se_bne" },
+      disagreements: [expect.objectContaining({ field: "condition" })],
+    });
+    expect(value.limitations.some((line) => line.includes("disagrees"))).toBe(
+      true,
+    );
+  });
+
+  it("preserves explicit unsupported semantics and bounded unlisted bytes", () => {
+    const unimplemented = parseGhidraFunctionResult(
+      "inspect_native_instruction",
+      vleInstruction("0x65e70", "100002e4", "efsadd", "0x65e74", {
+        status: "unimplemented",
+        unimplemented_opcodes: ["efsadd"],
+        callother_ops: [],
+        notes: ["Instruction efsadd emits UNIMPLEMENTED P-code."],
+      }),
+    );
+    expect(unimplemented.ok).toBe(true);
+    if (!unimplemented.ok) throw unimplemented.error;
+    expect(unimplemented.value.value).toMatchObject({
+      semantics: {
+        status: "unimplemented",
+        unimplemented_opcodes: ["efsadd"],
+      },
+    });
+
+    const notDecoded = parseGhidraFunctionResult("inspect_native_instruction", {
+      address: "0x65e78",
+      status: "not-in-listing",
+      procedure: null,
+      architecture: "PowerPC:BE:32:e500",
+      mode: "e500",
+      decoder_context: [
+        { register: "vle", value: "1", source: "ghidra-program-context" },
+      ],
+      bytes: null,
+      unlisted_bytes: "18000000",
+      length: null,
+      mnemonic: null,
+      raw_disassembly: null,
+      semantics: {
+        status: "not-decoded",
+        unimplemented_opcodes: [],
+        callother_ops: [],
+        notes: ["Address is in memory with no listed instruction."],
+      },
+      operands: [],
+      flow: {
+        kind: "unavailable",
+        conditional: false,
+        computed: false,
+        direct_destinations: [],
+        classification_evidence: [],
+      },
+      references: [],
+      incoming_references: [],
+      limitations: [
+        "No listed instruction or defined data covers this in-memory address.",
+      ],
+    });
+    expect(notDecoded.ok).toBe(true);
+    if (!notDecoded.ok) throw notDecoded.error;
+    expect(notDecoded.value.value).toMatchObject({
+      status: "not-in-listing",
+      bytes: null,
+      unlisted_bytes: "18000000",
+      semantics: { status: "not-decoded" },
+    });
+  });
+});

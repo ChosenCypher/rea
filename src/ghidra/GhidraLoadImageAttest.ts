@@ -41,6 +41,7 @@ type NativeLoadImageAttestationInput = {
   readonly mapSessionError: (failure: GhidraSessionError) => AnalysisError;
   readonly nativeAotResult?: NativeAotPeResult | undefined;
   readonly languageOverride?: GhidraLanguageOverride | undefined;
+  readonly existingProject?: boolean | undefined;
   readonly comSelection?: GhidraComImportSelection | undefined;
   readonly signal?: AbortSignal | undefined;
 };
@@ -90,6 +91,26 @@ const compareLoadImage = async (
     nativeAotResult,
     signal,
   } = input;
+  if (input.existingProject === true) {
+    const represented = nativeLoadImageSchema.safeParse({
+      status: "unsupported",
+      reason:
+        "Independent load-image verification is not performed for an existing Ghidra project; measured mappings and source identities are preserved as observations.",
+      observations,
+      limitations: [
+        "Existing-project mode opens a disposable copy of a caller-saved Ghidra project without re-importing the binary; measured blocks, language, and digests come from that project.",
+      ],
+    });
+    return represented.success
+      ? ok(represented.data)
+      : err(
+          comparisonFailure(
+            input,
+            "Load-image observations could not be represented in the result",
+            represented.error,
+          ),
+        );
+  }
   if (
     target.format === "pe" ||
     !isGhidraVerifiedLoadImageFormat(target.format)
@@ -178,6 +199,36 @@ const compareLoadImage = async (
       : err(comparisonFailure(input, attested.error));
   }
   if (target.format === "raw-binary") {
+    const fileRegions = (target.rawLoad.memoryRegions ?? []).filter(
+      (region) => region.backing.kind === "file",
+    );
+    if (
+      fileRegions.length > 0 &&
+      client.hashTargetSnapshotRanges !== undefined
+    ) {
+      const ranged = await client.hashTargetSnapshotRanges(
+        fileRegions.map((region) => {
+          const offset =
+            region.backing.kind === "file" ? region.backing.fileOffset : 0;
+          return { start: offset, end: offset + region.size };
+        }),
+        signal,
+      );
+      if (!ranged.ok) return err(sourceFailure(ranged.error));
+      const attested = attestGhidraRawBinaryLoadImage(
+        {
+          sha256: ranged.value.sha256,
+          bytes: ranged.value.bytes,
+          regionSha256: ranged.value.rangeSha256,
+        },
+        target,
+        observations,
+        input.languageOverride,
+      );
+      return attested.ok
+        ? attested
+        : err(comparisonFailure(input, attested.error));
+    }
     if (client.hashTargetSnapshot === undefined)
       return err(
         comparisonFailure(
@@ -191,6 +242,7 @@ const compareLoadImage = async (
       snapshot.value,
       target,
       observations,
+      input.languageOverride,
     );
     return attested.ok
       ? attested

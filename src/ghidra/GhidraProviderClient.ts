@@ -191,6 +191,7 @@ import {
   GHIDRA_RAW_ENTRY_CONTEXT,
   ghidraRawBinaryLanguage,
   ghidraRawBinaryLimitations,
+  ghidraRawMemoryRegionPlanFile,
   GHIDRA_PROCESSOR_LABELS_NOT_APPLIED,
 } from "./GhidraRawBinaryLanguage.js";
 import { ghidraDolLanguage, ghidraDolSectionFile } from "./GhidraDolProfile.js";
@@ -713,10 +714,11 @@ export const createGhidraProviderClient = (input: {
   ];
   const disabledAnalyzerLimitations: string[] = [];
   const rawLanguage =
-    target.format === "raw-binary"
+    project === undefined && target.format === "raw-binary"
       ? ghidraRawBinaryLanguage(
           target.architecture,
           target.rawLoad.architectureVariant,
+          importLanguage,
         )
       : undefined;
   const universalContainerImport =
@@ -900,7 +902,9 @@ export const createGhidraProviderClient = (input: {
         : {
             rawBinary: {
               languageId: rawLanguage.languageId,
-              compilerSpecId: rawLanguage.compilerSpecId,
+              ...(rawLanguage.compilerSpecId === undefined
+                ? {}
+                : { compilerSpecId: rawLanguage.compilerSpecId }),
               baseAddr: target.rawLoad.baseAddress,
               entryPoint: target.rawLoad.entryPoint,
               ...(target.rawLoad.entryIsaMode === undefined
@@ -908,6 +912,19 @@ export const createGhidraProviderClient = (input: {
                 : {
                     entryContext:
                       GHIDRA_RAW_ENTRY_CONTEXT[target.rawLoad.entryIsaMode],
+                  }),
+              ...(target.rawLoad.memoryRegions === undefined ||
+              target.rawLoad.memoryRegions.length === 0
+                ? {}
+                : {
+                    regionPlanFile: ghidraRawMemoryRegionPlanFile(
+                      target.rawLoad.memoryRegions,
+                      target.rawLoad.architectureVariant === "e200-vle"
+                        ? "vle"
+                        : target.rawLoad.architectureVariant === "e200-booke"
+                          ? "booke"
+                          : undefined,
+                    ),
                   }),
               ...(committedProfile.parameters.processor_labels ===
               GHIDRA_PROCESSOR_LABELS_NOT_APPLIED
@@ -922,7 +939,7 @@ export const createGhidraProviderClient = (input: {
               sectionFile: ghidraDolSectionFile(target.dol),
             },
           }
-        : importLanguage === undefined
+        : rawLanguage !== undefined || importLanguage === undefined
           ? {}
           : { languageOverride: importLanguage }),
       ...(config.ghidraDisabledAnalyzers === undefined
@@ -968,7 +985,9 @@ export const createGhidraProviderClient = (input: {
             }
         : {
             expectedLanguageId: rawLanguage.languageId,
-            expectedCompilerSpecId: rawLanguage.compilerSpecId,
+            ...(rawLanguage.compilerSpecId === undefined
+              ? {}
+              : { expectedCompilerSpecId: rawLanguage.compilerSpecId }),
           }),
     ...(psp
       ? {
@@ -1425,6 +1444,7 @@ export const createGhidraProviderClient = (input: {
       measured: observed,
       client,
       languageOverride: importLanguage,
+      existingProject: project !== undefined,
       comSelection,
       mapSessionError: (failure) =>
         projectSessionError(

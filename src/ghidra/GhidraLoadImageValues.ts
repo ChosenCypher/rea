@@ -6,6 +6,7 @@ import {
   type NativeLoadImage,
   type NativeLoadImageObservation,
 } from "../domain/native/nativeLoadImage.js";
+import type { GhidraLanguageOverride } from "../config/ghidraLanguageOverride.js";
 import type { DosMzHeader, MzHeaderEvidence } from "../domain/dosMz.js";
 import type { BinaryTarget } from "../domain/binaryTargetTypes.js";
 import { validateDosComLength } from "../domain/dosCom.js";
@@ -504,9 +505,14 @@ const checkComLoaderMappings = (
 };
 
 export const attestGhidraRawBinaryLoadImage = (
-  snapshot: { readonly sha256: string; readonly bytes: number },
+  snapshot: {
+    readonly sha256: string;
+    readonly bytes: number;
+    readonly regionSha256?: readonly string[];
+  },
   target: Extract<BinaryTarget, { format: "raw-binary" }>,
   observations: NativeLoadImageObservation,
+  languageOverride?: GhidraLanguageOverride,
 ): Result<NativeLoadImage, string> => {
   if (snapshot.sha256 !== target.sha256)
     return err(
@@ -516,22 +522,32 @@ export const attestGhidraRawBinaryLoadImage = (
   const language = ghidraRawBinaryLanguage(
     target.architecture,
     rawLoad.architectureVariant,
+    languageOverride,
   );
   const { baseAddress, entryPoint } = rawLoad;
+  const declaredRegions = rawLoad.memoryRegions ?? [];
+  const fileRegions = declaredRegions.filter(
+    (region) => region.backing.kind === "file",
+  );
+  const uninitializedRegions = declaredRegions.filter(
+    (region) => region.backing.kind === "uninitialized",
+  );
   const base = BigInt(baseAddress);
   const last = hexLiteral(base + BigInt(snapshot.bytes) - 1n);
   const { checks, check, checkSource } = createLoadImageChecks();
   const fileMappings = observations.mappings.filter(
     (item) => item.source_file_index !== null,
   );
-  const mapping = fileMappings[0];
+  const mapping =
+    fileMappings.find((item) => item.start === baseAddress) ?? fileMappings[0];
   check("executable_format", "Raw Binary", observations.executable_format);
   check("language_id", language.languageId, observations.language_id);
-  check(
-    "compiler_spec_id",
-    language.compilerSpecId,
-    observations.compiler_spec_id,
-  );
+  if (language.compilerSpecId !== undefined)
+    check(
+      "compiler_spec_id",
+      language.compilerSpecId,
+      observations.compiler_spec_id,
+    );
   check("image_base", "0x0", observations.image_base);
   check(
     "default_address_space",
@@ -539,7 +555,7 @@ export const attestGhidraRawBinaryLoadImage = (
     observations.default_address_space,
   );
   checkSource(observations.source_files, snapshot.bytes, target.sha256);
-  check("mapping_count", 1, fileMappings.length);
+  check("mapping_count", 1 + fileRegions.length, fileMappings.length);
   check(
     "initialized_unbacked_mappings",
     0,
@@ -585,6 +601,101 @@ export const attestGhidraRawBinaryLoadImage = (
     0,
     mapping?.start ?? null,
   );
+  for (let index = 0; index < fileRegions.length; index += 1) {
+    const region = fileRegions[index]!;
+    const expectedOffset =
+      region.backing.kind === "file" ? region.backing.fileOffset : 0;
+    const expectedEnd = hexLiteral(
+      BigInt(region.address) + BigInt(region.size) - 1n,
+    );
+    const observed = fileMappings.find(
+      (item) => item.block === region.name && item.start === region.address,
+    );
+    const prefix = `region.${region.name}`;
+    check(`${prefix}.initialized`, true, observed?.initialized ?? null);
+    check(`${prefix}.loaded`, true, observed?.loaded ?? null);
+    check(`${prefix}.overlay`, false, observed?.overlay ?? null);
+    check(
+      `${prefix}.address_space`,
+      observations.default_address_space,
+      observed?.address_space ?? null,
+    );
+    check(
+      `${prefix}.file_offset`,
+      expectedOffset,
+      observed?.file_offset ?? null,
+      expectedOffset,
+      observed?.start ?? null,
+    );
+    check(
+      `${prefix}.end`,
+      expectedEnd,
+      observed?.end ?? null,
+      expectedOffset,
+      observed?.end ?? null,
+    );
+    check(
+      `${prefix}.length`,
+      region.size,
+      observed?.length ?? null,
+      expectedOffset,
+      observed?.start ?? null,
+    );
+    check(`${prefix}.readable`, region.readable, observed?.readable ?? null);
+    check(`${prefix}.writable`, region.writable, observed?.writable ?? null);
+    check(
+      `${prefix}.executable`,
+      region.executable,
+      observed?.executable ?? null,
+    );
+    const expectedDigest = snapshot.regionSha256?.[index];
+    if (expectedDigest !== undefined)
+      check(
+        `${prefix}.sha256`,
+        expectedDigest,
+        observed?.sha256 ?? null,
+        expectedOffset,
+        observed?.start ?? null,
+      );
+  }
+  for (const region of uninitializedRegions) {
+    const expectedEnd = hexLiteral(
+      BigInt(region.address) + BigInt(region.size) - 1n,
+    );
+    const observed = observations.mappings.find(
+      (item) => item.block === region.name && item.start === region.address,
+    );
+    const prefix = `region.${region.name}`;
+    check(`${prefix}.initialized`, false, observed?.initialized ?? null);
+    check(`${prefix}.loaded`, true, observed?.loaded ?? null);
+    check(`${prefix}.overlay`, false, observed?.overlay ?? null);
+    check(
+      `${prefix}.address_space`,
+      observations.default_address_space,
+      observed?.address_space ?? null,
+    );
+    check(
+      `${prefix}.end`,
+      expectedEnd,
+      observed?.end ?? null,
+      null,
+      observed?.end ?? null,
+    );
+    check(
+      `${prefix}.length`,
+      region.size,
+      observed?.length ?? null,
+      null,
+      observed?.start ?? null,
+    );
+    check(`${prefix}.readable`, region.readable, observed?.readable ?? null);
+    check(`${prefix}.writable`, region.writable, observed?.writable ?? null);
+    check(
+      `${prefix}.executable`,
+      region.executable,
+      observed?.executable ?? null,
+    );
+  }
   check(
     "entry_point",
     entryPoint,
@@ -605,6 +716,8 @@ export const attestGhidraRawBinaryLoadImage = (
     );
   }
   const status = checks.every((item) => item.matched) ? "verified" : "mismatch";
+  const effectiveCompilerSpecId =
+    language.compilerSpecId ?? observations.compiler_spec_id;
   if (!isLegacyRawLoad(rawLoad))
     return ok(
       nativeLoadImageSchema.parse({
@@ -618,7 +731,7 @@ export const attestGhidraRawBinaryLoadImage = (
           ? {}
           : { architecture_variant: rawLoad.architectureVariant }),
         language_id: language.languageId,
-        compiler_spec_id: language.compilerSpecId,
+        compiler_spec_id: effectiveCompilerSpecId,
         file_bytes: snapshot.bytes,
         segments: [
           {
@@ -627,6 +740,26 @@ export const attestGhidraRawBinaryLoadImage = (
             size: snapshot.bytes,
             backing: { kind: "source-range", source: 0, offset: 0 },
           },
+          ...declaredRegions.map((region) => ({
+            name: region.name,
+            address: region.address,
+            size: region.size,
+            backing:
+              region.backing.kind === "file"
+                ? {
+                    kind: "source-range" as const,
+                    source: 0,
+                    offset: region.backing.fileOffset,
+                  }
+                : { kind: "uninitialized" as const },
+            readable: region.readable,
+            writable: region.writable,
+            executable: region.executable,
+            volatile: region.volatile,
+            ...(region.isaMode === undefined
+              ? {}
+              : { isa_mode: region.isaMode }),
+          })),
         ],
         entries: [
           {
@@ -650,7 +783,7 @@ export const attestGhidraRawBinaryLoadImage = (
         checks,
         limitations: [
           "Raw binary is a headerless interpretation explicitly selected by the caller, not format identification from file bytes.",
-          "Verification covers complete original/modified source identity, initialized and loaded non-overlay file bytes in the default address space, the committed base, entry and entry context, and the bound Ghidra language with its fixed byte order. File offset 0 is mapped at the base. No original executable bytes are changed.",
+          "Verification covers complete original/modified source identity, initialized and loaded non-overlay file bytes in the default address space, the committed base, entry, entry context and any caller-declared memory regions, and the bound Ghidra language with its fixed byte order. File offset 0 is mapped at the base. No original executable bytes are changed.",
           "Verification requires the committed entry to be the only external entry.",
           "Mapping ends are inclusive; a mismatching digest identifies its source range, not the first differing byte.",
         ],
@@ -663,7 +796,7 @@ export const attestGhidraRawBinaryLoadImage = (
       target_sha256: target.sha256,
       architecture: target.architecture,
       language_id: language.languageId,
-      compiler_spec_id: language.compilerSpecId,
+      compiler_spec_id: effectiveCompilerSpecId,
       base_address: baseAddress,
       file_bytes: snapshot.bytes,
       entry: { address: entryPoint, file_offset: 0 },

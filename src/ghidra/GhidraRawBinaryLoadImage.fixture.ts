@@ -75,7 +75,7 @@ const buildRawBinaryLoadImageFixture = (
     observation: {
       executable_format: "Raw Binary",
       language_id: language.languageId,
-      compiler_spec_id: language.compilerSpecId,
+      compiler_spec_id: language.compilerSpecId ?? "default",
       image_base: "0x0",
       default_address_space: language.defaultAddressSpace,
       source_files: [
