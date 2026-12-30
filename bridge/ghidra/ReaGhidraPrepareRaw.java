@@ -203,7 +203,11 @@ public final class ReaGhidraPrepareRaw extends GhidraScript {
             created.setWrite(region.writable());
             created.setExecute(region.executable());
             created.setVolatile(region.isVolatile());
-            applyVleMode(created, region.isaMode(), expectedLanguage);
+            String effectiveIsaMode = region.isaMode().equals("default") &&
+                (region.kind().equals("file") || region.executable())
+                ? baseIsaMode
+                : region.isaMode();
+            applyVleMode(created, effectiveIsaMode, expectedLanguage);
         }
     }
 

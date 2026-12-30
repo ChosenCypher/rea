@@ -183,6 +183,20 @@ describe("raw-binary variant Ghidra binding", () => {
           isa_mode: "booke",
         },
         {
+          name: "app_mirror",
+          address: "0x900000",
+          size: 0x100,
+          kind: "file",
+          file_offset: 0x100,
+        },
+        {
+          name: "ram_code",
+          address: "0x40000000",
+          size: 0x400,
+          kind: "uninitialized",
+          executable: true,
+        },
+        {
           name: "mmio",
           address: "0xfff00000",
           size: 0x1000,
@@ -192,8 +206,17 @@ describe("raw-binary variant Ghidra binding", () => {
       ],
     });
     expect(ghidraRawMemoryRegionPlanFile(rawLoad.memoryRegions!, "vle")).toBe(
-      "plan 1 2 vle\n" +
+      "plan 1 4 vle\n" +
         "region boot file 0x800000 0x100 0x0 r-x- booke\n" +
+        "region app_mirror file 0x900000 0x100 0x100 r-x- vle\n" +
+        "region ram_code uninitialized 0x40000000 0x400 - rwx- vle\n" +
+        "region mmio uninitialized 0xfff00000 0x1000 - rw-v default\n",
+    );
+    expect(ghidraRawMemoryRegionPlanFile(rawLoad.memoryRegions!, "booke")).toBe(
+      "plan 1 4 booke\n" +
+        "region boot file 0x800000 0x100 0x0 r-x- booke\n" +
+        "region app_mirror file 0x900000 0x100 0x100 r-x- booke\n" +
+        "region ram_code uninitialized 0x40000000 0x400 - rwx- booke\n" +
         "region mmio uninitialized 0xfff00000 0x1000 - rw-v default\n",
     );
   });

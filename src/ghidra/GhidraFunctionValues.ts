@@ -33,6 +33,7 @@ import {
 } from "../domain/native/powerpcVleBranch.js";
 import type { PowerPcIsaMode } from "../domain/architectureVariant.js";
 import { attributeNativeReferenceTarget } from "../domain/native/nativeReferenceMmio.js";
+import { isAdmittedPowerPcE200LanguageId } from "./GhidraRawBinaryLanguage.js";
 import { isCortexMLanguageId } from "./GhidraLanguageIds.js";
 
 import {
@@ -416,7 +417,7 @@ const ghidraInstruction = nativeInstructionSchema
     let branchCondition = cleanInstruction.branch_condition;
     const extraLimitations: string[] = [];
     if (
-      cleanInstruction.architecture.startsWith("PowerPC:BE:") &&
+      isAdmittedPowerPcE200LanguageId(cleanInstruction.architecture) &&
       cleanInstruction.status === "decoded" &&
       cleanInstruction.bytes !== null
     ) {

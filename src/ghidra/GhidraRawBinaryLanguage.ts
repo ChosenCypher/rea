@@ -88,7 +88,7 @@ export const ghidraVariantProcessorLabels = (
 ): typeof GHIDRA_PROCESSOR_LABELS_NOT_APPLIED | undefined =>
   variant === undefined ? undefined : GHIDRA_PROCESSOR_LABELS_NOT_APPLIED;
 
-const isAdmittedPowerPcE200LanguageId = (languageId: string): boolean =>
+export const isAdmittedPowerPcE200LanguageId = (languageId: string): boolean =>
   languageId.startsWith("PowerPC:BE:32:") ||
   languageId === "PowerPC:BE:64:VLE-32addr" ||
   languageId === "PowerPC:BE:64:VLEALT-32addr";
@@ -190,7 +190,12 @@ export const ghidraRawMemoryRegionPlanFile = (
         `${region.volatile ? "v" : "-"}`;
       const offset =
         region.backing.kind === "file" ? hex(region.backing.fileOffset) : "-";
-      const mode = region.isaMode ?? "default";
+      const mode =
+        region.isaMode ??
+        (region.backing.kind === "file" || region.executable
+          ? baseIsaMode
+          : undefined) ??
+        "default";
       return `region ${region.name} ${region.backing.kind} ${region.address} ${hex(region.size)} ${offset} ${perms} ${mode}`;
     }),
   ].join("\n") + "\n";

@@ -1444,6 +1444,58 @@ describe("PowerPC e200 VLE instruction inspection, P-code, and branch validation
     expect(invalidIndex.ok).toBe(false);
   });
 
+  it("skips 32-bit PowerPC VLE/Book E branch validation for 64-bit-address PPC64 languages", () => {
+    const base = vleInstruction(
+      "0x100001000",
+      "40820010",
+      "bne",
+      "0x100001010",
+    );
+    const parsed = parseGhidraFunctionResult("inspect_native_instruction", {
+      ...base,
+      architecture: "PowerPC:BE:64:A2ALT",
+      mode: "A2ALT",
+      decoder_context: [],
+      branch_condition: {
+        ...base.branch_condition,
+        mnemonic: "bne",
+        pcode_cbranch_target: "0x100001010",
+        pcode_condition_polarity: "branch-taken",
+        target_address: "0x100001010",
+      },
+      flow: {
+        ...base.flow,
+        direct_destinations: ["0x100001010"],
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw parsed.error;
+    const value = parsed.value.value as unknown as Record<string, JsonValue>;
+    expect(value.branch_validation).toBeUndefined();
+    expect(
+      (value.limitations as readonly string[]).some((line) =>
+        line.includes("disagrees"),
+      ),
+    ).toBe(false);
+  });
+
+  it("validates Ghidra se_bne under PowerPC:BE:64:VLE-32addr 32-bit-address language", () => {
+    const base = vleInstruction("0x65e68", "e20a", "se_bne", "0x65e7c");
+    const parsed = parseGhidraFunctionResult("inspect_native_instruction", {
+      ...base,
+      architecture: "PowerPC:BE:64:VLE-32addr",
+      mode: "PowerISA-VLE-64-32addr",
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw parsed.error;
+    expect(parsed.value.value).toMatchObject({
+      branch_validation: {
+        agreement: "agrees",
+        isa_decode: { target_address: "0x65e7c" },
+      },
+    });
+  });
+
   it("preserves provider disagreement when se_beq is reported for e20a without rewriting mnemonic", () => {
     const parsed = parseGhidraFunctionResult(
       "inspect_native_instruction",
