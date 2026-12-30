@@ -13,6 +13,8 @@ import {
   rawBinaryBaseAddressSchema,
   rawBinaryEntryPointSchema,
   rawBinaryVectorTableAddressSchema,
+  rawMemoryRegionIdentitySchema,
+  MAX_RAW_MEMORY_REGIONS,
 } from "./rawBinary.js";
 import { architectureVariantSchema } from "./architectureVariant.js";
 import { targetFormatsOfKind } from "./targetFormats.js";
@@ -81,6 +83,14 @@ export const liveBinaryTargetSummaryVariants = [
       .exactOptional()
       .describe(
         "Canonical address of the vector table whose Reset word gave entry_point. Present only when entry_point was omitted.",
+      ),
+    memory_regions: z
+      .array(rawMemoryRegionIdentitySchema)
+      .min(1)
+      .max(MAX_RAW_MEMORY_REGIONS)
+      .exactOptional()
+      .describe(
+        "Additional caller-declared memory regions for PowerPC e200 raw images.",
       ),
   }),
   z.object({

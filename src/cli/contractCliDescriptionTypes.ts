@@ -135,6 +135,7 @@ export interface CliTargetOpening {
 export interface CliOpeningFieldProjection extends CliFieldProjection {
   readonly values?: readonly [string, ...string[]];
   readonly callerPath?: true;
+  readonly jsonText?: true;
 }
 
 export interface ContractCliOpeningOption {
@@ -143,6 +144,7 @@ export interface ContractCliOpeningOption {
   readonly description: string | undefined;
   readonly schema: z.ZodType;
   readonly callerPath: boolean;
+  readonly jsonText?: boolean;
 }
 
 export interface ContractCliSessionTarget {

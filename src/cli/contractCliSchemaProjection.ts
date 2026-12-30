@@ -484,6 +484,8 @@ const describeTargetOpening = (
       if (!(core(declared) instanceof z.ZodString))
         throw new Error(`${opener}.${field} is not a path`);
       schema = localPathStringSchema.optional();
+    } else if (projected.jsonText === true) {
+      schema = z.string().optional();
     } else if (projected.values === undefined) {
       assertArgvField(opener, field, declared);
       schema = argvDecimal(argvOptional(declared));
@@ -502,11 +504,15 @@ const describeTargetOpening = (
       description,
       schema,
       callerPath: projected.callerPath === true,
+      ...(projected.jsonText === true ? { jsonText: true } : {}),
     };
   });
   const keyOf = new Map(options.map(({ field, key }) => [field, key]));
   const callerPaths: ReadonlySet<string> = new Set(
     options.flatMap(({ field, callerPath }) => (callerPath ? [field] : [])),
+  );
+  const jsonTextFields: ReadonlySet<string> = new Set(
+    options.flatMap(({ field, jsonText }) => (jsonText ? [field] : [])),
   );
   return {
     options,
@@ -518,15 +524,37 @@ const describeTargetOpening = (
         ),
       );
       if (Object.keys(selected).length === 0) return ok({});
+      const parsedEntries: [string, unknown][] = [];
+      for (const [field, value] of Object.entries(selected)) {
+        if (callerPaths.has(field)) {
+          parsedEntries.push([field, absoluteCallerPath(value as string)]);
+          continue;
+        }
+        if (jsonTextFields.has(field)) {
+          try {
+            parsedEntries.push([field, JSON.parse(value as string)]);
+          } catch {
+            const key = keyOf.get(field) ?? field;
+            return err(
+              analysisInputErrorFromIssues(
+                operation,
+                [
+                  {
+                    code: "custom",
+                    path: [key],
+                    message: `${key} must be valid JSON`,
+                  },
+                ],
+                selected,
+              ),
+            );
+          }
+          continue;
+        }
+        parsedEntries.push([field, value]);
+      }
       const candidate = {
-        ...Object.fromEntries(
-          Object.entries(selected).map(([field, value]) => [
-            field,
-            callerPaths.has(field)
-              ? absoluteCallerPath(value as string)
-              : value,
-          ]),
-        ),
+        ...Object.fromEntries(parsedEntries),
         [SESSION_TARGET_KEY]: absoluteCallerPath(target),
       };
       const admitted = opening.contract.inputSchema.safeParse(candidate);

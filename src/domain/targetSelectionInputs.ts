@@ -1,3 +1,4 @@
+import type { JsonValue } from "./jsonValue.js";
 import { isLegacyRawLoad, rawLoadAddressFields } from "./rawBinary.js";
 import type { BinaryTarget } from "./binaryTargetTypes.js";
 import type { TargetSelectionInputs } from "./providerAlternativeRecovery.js";
@@ -25,7 +26,7 @@ export const targetSelectionInputs = (
 });
 
 const loadSelectionInputs = (target: BinaryTarget): TargetSelectionInputs => {
-  const inputs: Record<string, string> = {};
+  const inputs: Record<string, JsonValue> = {};
   if (target.format === "raw-binary") {
     const { rawLoad } = target;
     inputs.format = "raw-binary";

@@ -2,6 +2,7 @@ import type { AnalysisDatabaseEngine } from "./analysisDatabase.js";
 import type { DolHeader } from "./gamecubeDol.js";
 import type {
   ArchitectureVariant,
+  PowerPcIsaMode,
   RawEntryIsaMode,
 } from "./architectureVariant.js";
 import type { TargetFormatsOfKind } from "./targetFormats.js";
@@ -56,12 +57,34 @@ export interface ElfFamilyMetadata {
   readonly hasInterpreter?: boolean;
 }
 
+export type RawBinaryArchitecture =
+  | HeaderArchitecture
+  | RawOnlyArchitecture
+  | "powerpc";
+
+export type RawMemoryRegionBacking =
+  | { readonly kind: "uninitialized" }
+  | { readonly kind: "file"; readonly fileOffset: number };
+
+export interface RawMemoryRegion {
+  readonly name: string;
+  readonly address: string;
+  readonly size: number;
+  readonly backing: RawMemoryRegionBacking;
+  readonly readable: boolean;
+  readonly writable: boolean;
+  readonly executable: boolean;
+  readonly volatile: boolean;
+  readonly isaMode?: PowerPcIsaMode;
+}
+
 export interface RawBinaryLoad {
   readonly baseAddress: string;
   readonly architectureVariant?: ArchitectureVariant;
   readonly entryPoint: string;
   readonly entryIsaMode?: RawEntryIsaMode;
   readonly entrySource: RawBinaryEntrySource;
+  readonly memoryRegions?: readonly RawMemoryRegion[];
 }
 
 export type RawBinaryEntrySource =
@@ -396,11 +419,8 @@ export type BinaryTarget =
   | (BinaryTargetIdentity & {
       readonly kind: "executable";
       readonly format: "raw-binary";
-      readonly architecture: HeaderArchitecture | RawOnlyArchitecture;
-      readonly availableArchitectures: readonly (
-        | HeaderArchitecture
-        | RawOnlyArchitecture
-      )[];
+      readonly architecture: RawBinaryArchitecture;
+      readonly availableArchitectures: readonly RawBinaryArchitecture[];
       readonly rawLoad: RawBinaryLoad;
       readonly executableRole?: never;
       readonly managed?: never;

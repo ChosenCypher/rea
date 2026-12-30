@@ -4,20 +4,24 @@ import { z } from "zod";
 
 import type {
   BinaryArchitecture,
-  HeaderArchitecture,
+  RawBinaryArchitecture,
   RawBinaryLoad,
-  RawOnlyArchitecture,
+  RawMemoryRegion,
 } from "./binaryTargetTypes.js";
 import type { TargetFormatHint } from "./targetFormats.js";
 import type { JsonValue } from "./jsonValue.js";
 import {
   ARCHITECTURE_VARIANT_NAMES,
+  POWERPC_E200_VARIANTS,
   RAW_ENTRY_BASES,
   RAW_ENTRY_ISA_MODES,
   RAW_ENTRY_ROLES,
   architectureVariantRow,
   architectureVariantSchema,
+  isPowerPcE200Variant,
+  powerPcIsaModeSchema,
   type ArchitectureVariant,
+  type PowerPcIsaMode,
 } from "./architectureVariant.js";
 import { BinaryReader } from "./binaryContainer.js";
 import { err, ok, type Result } from "./result.js";
@@ -27,10 +31,14 @@ export const BINARY_ARCHITECTURES = [
   "x86_64",
   "arm",
   "arm64",
+  "powerpc",
   "6502",
   "m68k",
   "8051",
 ] as const satisfies readonly BinaryArchitecture[];
+
+export const MAX_RAW_MEMORY_REGIONS = 64;
+export const RAW_MEMORY_REGION_NAME = /^[A-Za-z0-9_.-]{1,64}$/u;
 
 const RAW_BINARY_ARCHITECTURE_LIST = new Intl.ListFormat("en", {
   type: "disjunction",
@@ -58,6 +66,67 @@ export const rawBinaryVectorTableAddressSchema = z
     message:
       "vector_table_address must be a hexadecimal address of the form 0x…",
   });
+
+export const rawMemoryRegionInputSchema = z.strictObject({
+  name: z
+    .string()
+    .regex(RAW_MEMORY_REGION_NAME, {
+      message:
+        "memory region name must be 1..64 characters of A-Z, a-z, 0-9, _, ., or -",
+    })
+    .describe("Unique block name in the loaded image; cannot be 'image'."),
+  address: rawBinaryBaseAddressSchema.describe(
+    "Start address (0xhex) of this memory region.",
+  ),
+  size: z
+    .int()
+    .min(1)
+    .max(0xffff_ffff)
+    .describe("Region length in bytes (1..0xffffffff)."),
+  kind: z
+    .enum(["uninitialized", "file"])
+    .default("uninitialized")
+    .describe(
+      "uninitialized for SRAM/MMIO/peripherals, or file to map a slice of the raw image at file_offset.",
+    ),
+  file_offset: z
+    .int()
+    .min(0)
+    .max(Number.MAX_SAFE_INTEGER)
+    .optional()
+    .describe("Byte offset in the raw file; required only when kind is file."),
+  readable: z.boolean().optional(),
+  writable: z.boolean().optional(),
+  executable: z.boolean().optional(),
+  volatile: z.boolean().optional(),
+  isa_mode: powerPcIsaModeSchema
+    .optional()
+    .describe(
+      "Optional PowerPC e200 decoding context for this region: vle (mixed 16/32-bit VLE) or booke (classic 32-bit Book E).",
+    ),
+});
+export type RawMemoryRegionInput = z.input<typeof rawMemoryRegionInputSchema>;
+
+export const rawMemoryRegionIdentitySchema = z.strictObject({
+  name: z.string().regex(RAW_MEMORY_REGION_NAME),
+  address: rawBinaryBaseAddressSchema,
+  size: z.int().min(1).max(0xffff_ffff),
+  kind: z.enum(["uninitialized", "file"]),
+  file_offset: z.int().min(0).max(Number.MAX_SAFE_INTEGER).exactOptional(),
+  readable: z.boolean(),
+  writable: z.boolean(),
+  executable: z.boolean(),
+  volatile: z.boolean(),
+  isa_mode: powerPcIsaModeSchema.exactOptional(),
+});
+export type RawMemoryRegionIdentity = z.infer<
+  typeof rawMemoryRegionIdentitySchema
+>;
+
+export const rawMemoryRegionsInputSchema = z
+  .array(rawMemoryRegionInputSchema)
+  .min(1)
+  .max(MAX_RAW_MEMORY_REGIONS);
 
 export interface CanonicalRawBinaryEntry {
   readonly source: string;
@@ -90,10 +159,11 @@ export interface NativeLoadSelection {
   readonly baseAddress?: string;
   readonly architectureVariant?: ArchitectureVariant;
   readonly vectorTableAddress?: string;
+  readonly memoryRegions?: readonly RawMemoryRegionInput[];
 }
 
 export interface RawBinaryAdmission {
-  readonly architecture: HeaderArchitecture | RawOnlyArchitecture;
+  readonly architecture: RawBinaryArchitecture;
   readonly load: RawBinaryLoad;
 }
 
@@ -114,6 +184,7 @@ export interface RawBinaryVectorTableRead {
 
 export const isLegacyRawLoad = (load: RawBinaryLoad): boolean =>
   load.architectureVariant === undefined &&
+  (load.memoryRegions === undefined || load.memoryRegions.length === 0) &&
   load.entrySource.kind === "caller" &&
   load.baseAddress === load.entryPoint;
 
@@ -127,11 +198,33 @@ export const rawEntryRoleAndBasis = (
     ? { role: "reset", basis: "vector-table" }
     : { role: "entry", basis: "caller" };
 
+export const rawMemoryRegionToIdentity = (
+  region: RawMemoryRegion,
+): RawMemoryRegionIdentity => ({
+  name: region.name,
+  address: region.address,
+  size: region.size,
+  kind: region.backing.kind,
+  ...(region.backing.kind === "file"
+    ? { file_offset: region.backing.fileOffset }
+    : {}),
+  readable: region.readable,
+  writable: region.writable,
+  executable: region.executable,
+  volatile: region.volatile,
+  ...(region.isaMode === undefined ? {} : { isa_mode: region.isaMode }),
+});
+
 export const rawLoadIdentitySchema = z.strictObject({
   version: z.literal(1),
   base_address: rawBinaryBaseAddressSchema,
   architecture_variant: architectureVariantSchema.exactOptional(),
   vector_table_address: rawBinaryVectorTableAddressSchema.exactOptional(),
+  memory_regions: z
+    .array(rawMemoryRegionIdentitySchema)
+    .min(1)
+    .max(MAX_RAW_MEMORY_REGIONS)
+    .exactOptional(),
   entries: z
     .array(
       z.strictObject({
@@ -153,6 +246,11 @@ export const rawLoadAddressFields = (load: RawBinaryLoad) => ({
   ...(load.entrySource.kind === "vector-table"
     ? { vector_table_address: load.entrySource.address }
     : {}),
+  ...(load.memoryRegions === undefined || load.memoryRegions.length === 0
+    ? {}
+    : {
+        memory_regions: load.memoryRegions.map(rawMemoryRegionToIdentity),
+      }),
 });
 
 export const rawLoadIdentity = (
@@ -179,7 +277,8 @@ const addressWidth = (architecture: BinaryArchitecture): bigint =>
     ? 0xffffn
     : architecture === "x86" ||
         architecture === "arm" ||
-        architecture === "m68k"
+        architecture === "m68k" ||
+        architecture === "powerpc"
       ? 0xffffffffn
       : 0xffffffffffffffffn;
 
@@ -216,12 +315,116 @@ const parseRawBinaryAddress = (
 const armThumbEntryNote =
   "; an odd address can be a Thumb function pointer with bit 0 set, but raw-binary arm without architecture_variant decodes ARM state only, so the entry was not adjusted";
 
+const admitRawMemoryRegions = (
+  rawRegions: unknown,
+  architecture: RawBinaryArchitecture,
+  baseStart: bigint,
+  baseLast: bigint,
+  fileBytes: number,
+  maxAddress: bigint,
+): Result<
+  readonly RawMemoryRegion[] | undefined,
+  RawBinaryAdmissionRejection
+> => {
+  if (rawRegions === undefined) return ok(undefined);
+  const parsed = rawMemoryRegionsInputSchema.safeParse(rawRegions);
+  if (!parsed.success)
+    return selectionRejected(
+      parsed.error.issues[0]?.message ?? "memory_regions is malformed",
+      "memory_regions",
+    );
+  const seenNames = new Set<string>(["image"]);
+  const ranges: {
+    readonly name: string;
+    readonly start: bigint;
+    readonly end: bigint;
+    readonly region: RawMemoryRegion;
+  }[] = [];
+  for (const item of parsed.data) {
+    if (seenNames.has(item.name))
+      return selectionRejected(
+        item.name === "image"
+          ? "memory_regions cannot use the reserved block name 'image'"
+          : `memory_regions contains duplicate region name ${item.name}`,
+        "memory_regions",
+      );
+    seenNames.add(item.name);
+    const start = BigInt(item.address);
+    const end = start + BigInt(item.size) - 1n;
+    const canonicalAddress = hexAddress(start);
+    if (start > maxAddress || end > maxAddress)
+      return selectionRejected(
+        `memory region ${item.name} at ${canonicalAddress} (${item.size} bytes) exceeds the ${architecture} address width`,
+        "memory_regions",
+      );
+    if (start <= baseLast && baseStart <= end)
+      return selectionRejected(
+        `memory region ${item.name} (${canonicalAddress}..${hexAddress(end)}) overlaps the base image mapped at ${hexAddress(baseStart)}..${hexAddress(baseLast)}`,
+        "memory_regions",
+      );
+    if (item.kind === "file") {
+      if (item.file_offset === undefined)
+        return selectionRejected(
+          `file-backed memory region ${item.name} requires file_offset`,
+          "memory_regions",
+        );
+      if (item.file_offset + item.size > fileBytes)
+        return selectionRejected(
+          `file-backed memory region ${item.name} (${item.file_offset}+${item.size}) exceeds the ${fileBytes}-byte raw image`,
+          "memory_regions",
+        );
+    } else if (item.file_offset !== undefined)
+      return selectionRejected(
+        `uninitialized memory region ${item.name} cannot specify file_offset`,
+        "memory_regions",
+      );
+    if (item.isa_mode !== undefined && architecture !== "powerpc")
+      return selectionRejected(
+        `memory region ${item.name} isa_mode applies only to PowerPC e200 raw images`,
+        "memory_regions",
+      );
+    const isFile = item.kind === "file";
+    const region: RawMemoryRegion = {
+      name: item.name,
+      address: canonicalAddress,
+      size: item.size,
+      backing: isFile
+        ? { kind: "file", fileOffset: item.file_offset as number }
+        : { kind: "uninitialized" },
+      readable: item.readable ?? true,
+      writable: item.writable ?? !isFile,
+      executable: item.executable ?? isFile,
+      volatile: item.volatile ?? false,
+      ...(item.isa_mode === undefined ? {} : { isaMode: item.isa_mode }),
+    };
+    ranges.push({ name: item.name, start, end, region });
+  }
+  ranges.sort((left, right) =>
+    left.start < right.start ? -1 : left.start > right.start ? 1 : 0,
+  );
+  for (let index = 1; index < ranges.length; index += 1) {
+    const previous = ranges[index - 1];
+    const current = ranges[index];
+    if (
+      previous !== undefined &&
+      current !== undefined &&
+      current.start <= previous.end
+    )
+      return selectionRejected(
+        `memory region ${current.name} overlaps ${previous.name}`,
+        "memory_regions",
+      );
+  }
+  return ok(ranges.map((item) => item.region));
+};
+
 export const admitRawBinary = (input: {
   readonly architecture: unknown;
   readonly entryPoint: unknown;
   readonly baseAddress?: unknown;
   readonly architectureVariant?: unknown;
   readonly vectorTableAddress?: unknown;
+  readonly memoryRegions?: unknown;
   readonly fileBytes: number;
 }): Result<
   RawBinaryAdmission | RawBinaryVectorTableRead,
@@ -245,7 +448,11 @@ export const admitRawBinary = (input: {
   });
   if (issue !== undefined) return selectionRejected(issue.message, issue.field);
   let entry: CanonicalRawBinaryEntry | undefined;
-  if (input.entryPoint !== undefined || variant === undefined) {
+  if (
+    input.entryPoint !== undefined ||
+    variant === undefined ||
+    !variant.vectorTable
+  ) {
     if (typeof input.entryPoint !== "string")
       return selectionRejected(
         "raw-binary format requires entry_point as a hexadecimal address of the form 0x…",
@@ -261,7 +468,7 @@ export const admitRawBinary = (input: {
     if (!parsed.ok) return parsed;
     base = parsed.value;
   }
-  if (entry !== undefined) {
+  if (entry !== undefined && variant?.architecture !== "powerpc") {
     if (variant !== undefined) {
       if (entry.value % 2n !== 0n) {
         const codeAddress = hexAddress(entry.value - 1n);
@@ -315,28 +522,72 @@ export const admitRawBinary = (input: {
       `raw-binary mapping from ${start.canonical} must fit in the ${architecture.data} address width`,
       base === undefined ? "entry_point" : "base_address",
     );
+  const regionsResult = admitRawMemoryRegions(
+    input.memoryRegions,
+    architecture.data,
+    start.value,
+    last,
+    input.fileBytes,
+    max,
+  );
+  if (!regionsResult.ok) return regionsResult;
+  const memoryRegions = regionsResult.value;
   const mapped = `${start.canonical}..${hexAddress(last)}`;
-  const shared = {
-    baseAddress: start.canonical,
-    ...(variant === undefined
-      ? {}
-      : { architectureVariant: variant.name, entryIsaMode: variant.isaMode }),
-  };
+  let resolvedEntryIsaMode: PowerPcIsaMode | "thumb" | undefined =
+    variant?.isaMode;
   if (entry !== undefined) {
-    if (entry.value < start.value || entry.value > last)
+    const inBase = entry.value >= start.value && entry.value <= last;
+    const containingRegion = memoryRegions?.find(
+      (region) =>
+        region.backing.kind === "file" &&
+        entry.value >= BigInt(region.address) &&
+        entry.value <= BigInt(region.address) + BigInt(region.size) - 1n,
+    );
+    if (variant !== undefined && variant.architecture === "powerpc") {
+      const effectiveMode: PowerPcIsaMode =
+        containingRegion?.isaMode ?? (variant.isaMode as PowerPcIsaMode);
+      resolvedEntryIsaMode = effectiveMode;
+      const alignment = effectiveMode === "vle" ? 2n : 4n;
+      if (entry.value % alignment !== 0n)
+        return selectionRejected(
+          `raw-binary ${variant.name} entry_point ${entry.canonical} must be ${alignment}-byte aligned in ${effectiveMode} mode`,
+          "entry_point",
+        );
+    }
+    if (!inBase && containingRegion === undefined)
       return selectionRejected(
-        `raw-binary entry_point ${entry.canonical} must lie inside the image mapped at ${mapped}`,
+        `raw-binary entry_point ${entry.canonical} must lie inside the image mapped at ${mapped}${
+          memoryRegions?.some((region) => region.backing.kind === "file")
+            ? " or a file-backed memory region"
+            : ""
+        }`,
         "entry_point",
       );
     return ok({
       architecture: architecture.data,
       load: {
-        ...shared,
+        baseAddress: start.canonical,
+        ...(variant === undefined
+          ? {}
+          : {
+              architectureVariant: variant.name,
+              ...(resolvedEntryIsaMode === undefined
+                ? {}
+                : { entryIsaMode: resolvedEntryIsaMode }),
+            }),
+        ...(memoryRegions === undefined ? {} : { memoryRegions }),
         entryPoint: entry.canonical,
         entrySource: { kind: "caller" },
       },
     });
   }
+  const shared = {
+    baseAddress: start.canonical,
+    ...(variant === undefined
+      ? {}
+      : { architectureVariant: variant.name, entryIsaMode: variant.isaMode }),
+    ...(memoryRegions === undefined ? {} : { memoryRegions }),
+  };
   if (variant === undefined)
     throw new Error("raw-binary admission derived an entry without a variant");
   let table = start;
@@ -431,12 +682,13 @@ export interface LoadSelectionIssue {
     | "entry_point"
     | "base_address"
     | "architecture_variant"
-    | "vector_table_address";
+    | "vector_table_address"
+    | "memory_regions";
   readonly message: string;
 }
 
 const RAW_ONLY_INPUTS =
-  "base_address, architecture_variant and vector_table_address apply only with format=raw-binary";
+  "base_address, architecture_variant, vector_table_address and memory_regions apply only with format=raw-binary";
 
 export const rawBinaryVariantSelectionIssue = (input: {
   readonly architecture?: unknown;
@@ -444,12 +696,21 @@ export const rawBinaryVariantSelectionIssue = (input: {
   readonly baseAddress?: unknown;
   readonly architectureVariant?: unknown;
   readonly vectorTableAddress?: unknown;
+  readonly memoryRegions?: unknown;
 }): LoadSelectionIssue | undefined => {
   const variant = architectureVariantRow(input.architectureVariant);
   if (variant !== undefined && variant.architecture !== input.architecture)
     return {
       field: "architecture_variant",
       message: `architecture_variant ${variant.name} requires architecture ${variant.architecture}`,
+    };
+  if (
+    input.architecture === "powerpc" &&
+    input.architectureVariant === undefined
+  )
+    return {
+      field: "architecture_variant",
+      message: `raw-binary powerpc requires architecture_variant (${POWERPC_E200_VARIANTS.join(" or ")}) to select VLE versus classic Book E decoding`,
     };
   if (
     input.architectureVariant !== undefined &&
@@ -468,6 +729,20 @@ export const rawBinaryVariantSelectionIssue = (input: {
       field: "base_address",
       message: "base_address applies only with architecture_variant",
     };
+  if (input.memoryRegions !== undefined && !isPowerPcE200Variant(variant?.name))
+    return {
+      field: "memory_regions",
+      message: `memory_regions applies only with PowerPC e200 raw-binary variants (${POWERPC_E200_VARIANTS.join(" or ")})`,
+    };
+  if (
+    input.vectorTableAddress !== undefined &&
+    variant !== undefined &&
+    !variant.vectorTable
+  )
+    return {
+      field: "vector_table_address",
+      message: `vector_table_address applies only to ARM M-profile variants, not ${variant.name}`,
+    };
   if (input.entryPoint !== undefined)
     return input.vectorTableAddress === undefined
       ? undefined
@@ -476,10 +751,16 @@ export const rawBinaryVariantSelectionIssue = (input: {
           message:
             "vector_table_address locates Reset only when entry_point is omitted",
         };
+  if (variant !== undefined && !variant.vectorTable)
+    return {
+      field: "entry_point",
+      message: `raw-binary ${variant.name} requires an explicit entry_point`,
+    };
   if (
     input.baseAddress === undefined &&
     input.architectureVariant === undefined &&
-    input.vectorTableAddress === undefined
+    input.vectorTableAddress === undefined &&
+    input.memoryRegions === undefined
   )
     return undefined;
   return input.architectureVariant !== undefined &&
@@ -499,19 +780,23 @@ export const rawBinarySelectionError = (input: {
   readonly baseAddress?: unknown;
   readonly architectureVariant?: unknown;
   readonly vectorTableAddress?: unknown;
+  readonly memoryRegions?: unknown;
 }): LoadSelectionIssue | undefined => {
   const hasArchitecture = input.architecture !== undefined;
   const hasEntry = input.entryPoint !== undefined;
   const hasBase = input.baseAddress !== undefined;
   const hasVariant = input.architectureVariant !== undefined;
   const hasVectorTable = input.vectorTableAddress !== undefined;
+  const hasMemoryRegions = input.memoryRegions !== undefined;
   const rawOnlyField = hasBase
     ? "base_address"
     : hasVariant
       ? "architecture_variant"
       : hasVectorTable
         ? "vector_table_address"
-        : undefined;
+        : hasMemoryRegions
+          ? "memory_regions"
+          : undefined;
   if (input.format === "gamecube-dol") {
     if (hasArchitecture)
       return {

@@ -7,6 +7,7 @@ import {
   RAW_ENTRY_ISA_MODES,
   RAW_ENTRY_ROLES,
   architectureVariantSchema,
+  powerPcIsaModeSchema,
 } from "../architectureVariant.js";
 import { nativeAddressObservationSchema } from "./nativeAddress.js";
 
@@ -200,11 +201,21 @@ export const nativeSegmentsLoadImageSchema = z.strictObject({
         name: z.string().min(1),
         address: nativeAddressObservationSchema,
         size: integer.min(1),
-        backing: z.strictObject({
-          kind: z.literal("source-range"),
-          source: integer,
-          offset: integer,
-        }),
+        backing: z.discriminatedUnion("kind", [
+          z.strictObject({
+            kind: z.literal("source-range"),
+            source: integer,
+            offset: integer,
+          }),
+          z.strictObject({
+            kind: z.literal("uninitialized"),
+          }),
+        ]),
+        readable: z.boolean().exactOptional(),
+        writable: z.boolean().exactOptional(),
+        executable: z.boolean().exactOptional(),
+        volatile: z.boolean().exactOptional(),
+        isa_mode: powerPcIsaModeSchema.exactOptional(),
       }),
     )
     .min(1),

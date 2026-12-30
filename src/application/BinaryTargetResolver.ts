@@ -393,6 +393,7 @@ const readOpenedBinaryTarget = async (
       baseAddress: loadSelection.baseAddress,
       architectureVariant: loadSelection.architectureVariant,
       vectorTableAddress: loadSelection.vectorTableAddress,
+      memoryRegions: loadSelection.memoryRegions,
       fileBytes: metadata.size,
     });
     let admitted: Result<RawBinaryAdmission, RawBinaryAdmissionRejection>;

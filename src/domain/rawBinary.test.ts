@@ -13,6 +13,7 @@ import {
   rawBinarySelectionError,
 } from "./rawBinary.js";
 import {
+  ARM_M_PROFILE_VARIANT_NAMES,
   ARCHITECTURE_VARIANT_NAMES,
   ARCHITECTURE_VARIANTS,
   type ArchitectureVariant,
@@ -357,7 +358,7 @@ describe("raw-binary admission results", () => {
   // after raw 8051 joined the refusal's family list (substituting the old
   // list back reproduces ccc75843c2abfca5…).
   const ADMISSION_GRID_SHA256 =
-    "d29b0575d17a09ac26c2fde9cb35bf7513c5825b20ffd20c220656128f5d9486";
+    "97f93103cbe280d2369a2e51efe9d707d8f9f59b272a88658d5d892437d88049";
   const PAIRING_GRID_SHA256 =
     "a26d5c49eefdc641524c0f031351778c00c1d367022ffaf40514560507ad9bbb";
   const architectures = [
@@ -599,7 +600,7 @@ const vectorTableRead = (
   return result.value;
 };
 
-describe.each(ARCHITECTURE_VARIANT_NAMES)(
+describe.each(ARM_M_PROFILE_VARIANT_NAMES)(
   "raw-binary %s explicit entry admission",
   (variant) => {
     const { architecture, isaMode } = ARCHITECTURE_VARIANTS[variant];
@@ -671,7 +672,7 @@ describe.each(ARCHITECTURE_VARIANT_NAMES)(
   },
 );
 
-describe.each(ARCHITECTURE_VARIANT_NAMES)(
+describe.each(ARM_M_PROFILE_VARIANT_NAMES)(
   "raw-binary %s vector-table admission",
   (variant) => {
     const { architecture, isaMode } = ARCHITECTURE_VARIANTS[variant];
@@ -969,5 +970,325 @@ describe("raw load identity", () => {
       ],
     });
     expect(selected).not.toEqual(reset());
+  });
+});
+
+describe("PowerPC e200 raw-binary admission", () => {
+  it("admits big-endian PowerPC e200 VLE with 2-byte aligned entry and 32-bit addresses", () => {
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        architectureVariant: "e200-vle",
+        baseAddress: "0x00000000",
+        entryPoint: "0x00065e68",
+        fileBytes: 0x80000,
+      }),
+    ).toEqual({
+      ok: true,
+      value: {
+        architecture: "powerpc",
+        load: {
+          baseAddress: "0x0",
+          architectureVariant: "e200-vle",
+          entryPoint: "0x65e68",
+          entryIsaMode: "vle",
+          entrySource: { kind: "caller" },
+        },
+      },
+    });
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        architectureVariant: "e200-vle",
+        baseAddress: "0x0",
+        entryPoint: "0x65e6a",
+        fileBytes: 0x80000,
+      }),
+    ).toMatchObject({ ok: true, value: { load: { entryPoint: "0x65e6a" } } });
+  });
+
+  it("enforces 2-byte alignment in VLE mode and 4-byte alignment in classic Book E mode", () => {
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        architectureVariant: "e200-vle",
+        baseAddress: "0x0",
+        entryPoint: "0x65e69",
+        fileBytes: 0x80000,
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        field: "entry_point",
+        reason: stating("2-byte aligned", "vle"),
+      },
+    });
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        architectureVariant: "e200-booke",
+        baseAddress: "0x0",
+        entryPoint: "0x65e6a",
+        fileBytes: 0x80000,
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        field: "entry_point",
+        reason: stating("4-byte aligned", "booke"),
+      },
+    });
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        architectureVariant: "e200-booke",
+        baseAddress: "0x0",
+        entryPoint: "0x65e68",
+        fileBytes: 0x80000,
+      }),
+    ).toMatchObject({
+      ok: true,
+      value: { load: { entryIsaMode: "booke" } },
+    });
+  });
+
+  it("requires architecture_variant, base_address, and entry_point and rejects 64-bit overflows", () => {
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        entryPoint: "0x0",
+        fileBytes: 0x100,
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        field: "architecture_variant",
+        reason: stating("e200-vle", "e200-booke"),
+      },
+    });
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        architectureVariant: "e200-vle",
+        baseAddress: "0x0",
+        entryPoint: undefined,
+        fileBytes: 0x100,
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: { field: "entry_point" },
+    });
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        architectureVariant: "e200-vle",
+        baseAddress: "0x0",
+        entryPoint: "0x0",
+        vectorTableAddress: "0x0",
+        fileBytes: 0x100,
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: { field: "vector_table_address" },
+    });
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        architectureVariant: "e200-vle",
+        baseAddress: "0xffffff00",
+        entryPoint: "0xffffff00",
+        fileBytes: 0x101,
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: { field: "base_address" },
+    });
+  });
+
+  it("admits explicit uninitialized and file-backed memory_regions with per-region VLE/Book E context", () => {
+    const admitted = admitRawBinary({
+      architecture: "powerpc",
+      architectureVariant: "e200-vle",
+      baseAddress: "0x00000000",
+      entryPoint: "0x00065e68",
+      fileBytes: 0x80000,
+      memoryRegions: [
+        {
+          name: "mmio",
+          address: "0xfff00000",
+          size: 0x10000,
+          kind: "uninitialized",
+          readable: true,
+          writable: true,
+          executable: false,
+          volatile: true,
+        },
+        {
+          name: "sram",
+          address: "0x40000000",
+          size: 0x20000,
+          kind: "uninitialized",
+        },
+        {
+          name: "boot_booke",
+          address: "0x00800000",
+          size: 0x1000,
+          kind: "file",
+          file_offset: 0,
+          isa_mode: "booke",
+        },
+      ],
+    });
+    expect(admitted.ok).toBe(true);
+    if (!admitted.ok || "admit" in admitted.value)
+      throw new Error("expected admission");
+    expect(admitted.value.load.memoryRegions).toEqual([
+      {
+        name: "boot_booke",
+        address: "0x800000",
+        size: 0x1000,
+        backing: { kind: "file", fileOffset: 0 },
+        readable: true,
+        writable: false,
+        executable: true,
+        volatile: false,
+        isaMode: "booke",
+      },
+      {
+        name: "sram",
+        address: "0x40000000",
+        size: 0x20000,
+        backing: { kind: "uninitialized" },
+        readable: true,
+        writable: true,
+        executable: false,
+        volatile: false,
+      },
+      {
+        name: "mmio",
+        address: "0xfff00000",
+        size: 0x10000,
+        backing: { kind: "uninitialized" },
+        readable: true,
+        writable: true,
+        executable: false,
+        volatile: true,
+      },
+    ]);
+    expect(rawLoadIdentity(admitted.value.load)).toMatchObject({
+      version: 1,
+      base_address: "0x0",
+      architecture_variant: "e200-vle",
+      memory_regions: [
+        expect.objectContaining({ name: "boot_booke", isa_mode: "booke" }),
+        expect.objectContaining({ name: "sram", kind: "uninitialized" }),
+        expect.objectContaining({ name: "mmio", volatile: true }),
+      ],
+    });
+  });
+
+  it("uses the containing file-backed region isa_mode for entry alignment and context", () => {
+    const admitted = admitRawBinary({
+      architecture: "powerpc",
+      architectureVariant: "e200-vle",
+      baseAddress: "0x0",
+      entryPoint: "0x00800004",
+      fileBytes: 0x1000,
+      memoryRegions: [
+        {
+          name: "boot_booke",
+          address: "0x00800000",
+          size: 0x1000,
+          kind: "file",
+          file_offset: 0,
+          isa_mode: "booke",
+        },
+      ],
+    });
+    expect(admitted).toMatchObject({
+      ok: true,
+      value: { load: { entryPoint: "0x800004", entryIsaMode: "booke" } },
+    });
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        architectureVariant: "e200-vle",
+        baseAddress: "0x0",
+        entryPoint: "0x00800002",
+        fileBytes: 0x1000,
+        memoryRegions: [
+          {
+            name: "boot_booke",
+            address: "0x00800000",
+            size: 0x1000,
+            kind: "file",
+            file_offset: 0,
+            isa_mode: "booke",
+          },
+        ],
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        field: "entry_point",
+        reason: stating("4-byte aligned", "booke"),
+      },
+    });
+  });
+
+  it("rejects overlapping, out-of-bounds, duplicate, or malformed memory_regions", () => {
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        architectureVariant: "e200-vle",
+        baseAddress: "0x0",
+        entryPoint: "0x0",
+        fileBytes: 0x1000,
+        memoryRegions: [
+          { name: "overlap_base", address: "0x800", size: 0x100 },
+        ],
+      }),
+    ).toMatchObject({ ok: false, error: { field: "memory_regions" } });
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        architectureVariant: "e200-vle",
+        baseAddress: "0x0",
+        entryPoint: "0x0",
+        fileBytes: 0x1000,
+        memoryRegions: [
+          { name: "a", address: "0x40000000", size: 0x2000 },
+          { name: "b", address: "0x40001000", size: 0x2000 },
+        ],
+      }),
+    ).toMatchObject({ ok: false, error: { field: "memory_regions" } });
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        architectureVariant: "e200-vle",
+        baseAddress: "0x0",
+        entryPoint: "0x0",
+        fileBytes: 0x1000,
+        memoryRegions: [{ name: "image", address: "0x40000000", size: 0x1000 }],
+      }),
+    ).toMatchObject({ ok: false, error: { field: "memory_regions" } });
+    expect(
+      admitRawBinary({
+        architecture: "powerpc",
+        architectureVariant: "e200-vle",
+        baseAddress: "0x0",
+        entryPoint: "0x0",
+        fileBytes: 0x1000,
+        memoryRegions: [
+          {
+            name: "too_far",
+            address: "0x40000000",
+            size: 0x2000,
+            kind: "file",
+            file_offset: 0,
+          },
+        ],
+      }),
+    ).toMatchObject({ ok: false, error: { field: "memory_regions" } });
   });
 });

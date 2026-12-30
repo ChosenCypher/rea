@@ -9,6 +9,7 @@ import {
   rawBinaryEntryPointSchema,
   rawBinarySelectionError,
   rawBinaryVectorTableAddressSchema,
+  rawMemoryRegionsInputSchema,
   type NativeLoadSelection,
 } from "../domain/rawBinary.js";
 import { architectureVariantSchema } from "../domain/architectureVariant.js";
@@ -42,6 +43,7 @@ export const openBinaryLoadSelection = (input: {
     | NativeLoadSelection["architectureVariant"]
     | undefined;
   readonly vector_table_address?: string | undefined;
+  readonly memory_regions?: NativeLoadSelection["memoryRegions"] | undefined;
 }): NativeLoadSelection => ({
   ...(input.format === undefined ? {} : { format: input.format }),
   ...(input.architecture === undefined
@@ -57,6 +59,9 @@ export const openBinaryLoadSelection = (input: {
   ...(input.vector_table_address === undefined
     ? {}
     : { vectorTableAddress: input.vector_table_address }),
+  ...(input.memory_regions === undefined
+    ? {}
+    : { memoryRegions: input.memory_regions }),
 });
 
 const targetFormatHintSchema = z.enum(TARGET_FORMAT_HINTS);
@@ -77,22 +82,27 @@ export const openBinaryInputSchema = z
     entry_point: rawBinaryEntryPointSchema
       .optional()
       .describe(
-        "Caller-supplied code entry address (0xhex). Without base_address, file offset 0 is also mapped here. Required with format=raw-binary unless architecture_variant is given; rejected otherwise. Optional with format=gamecube-dol; must equal the DOL header entry.",
+        "Caller-supplied code entry address (0xhex). Without base_address, file offset 0 is also mapped here. Required with format=raw-binary except ARM M-profile variants (which read Reset from the vector table); required for PowerPC e200 variants; rejected outside raw-binary/gamecube-dol.",
       ),
     base_address: rawBinaryBaseAddressSchema
       .optional()
       .describe(
-        "Address of raw file offset 0 (0xhex), separate from entry_point. Only with architecture_variant.",
+        "Address of raw file offset 0 (0xhex), separate from entry_point. Required with architecture_variant.",
       ),
     architecture_variant: architectureVariantSchema
       .optional()
       .describe(
-        "ARM M-profile variant of a raw image (raw dumps do not record it), decoded in Thumb state. Requires format=raw-binary, architecture=arm and base_address; an odd entry_point is refused.",
+        "Raw image variant: ARM M-profile (armv6-m..armv8.1-m.main, Thumb state, requires architecture=arm and base_address) or PowerPC e200 (e200-vle for mixed 16/32-bit VLE or e200-booke for classic 32-bit Book E, requires architecture=powerpc, base_address and entry_point).",
       ),
     vector_table_address: rawBinaryVectorTableAddressSchema
       .optional()
       .describe(
         "Address of the M-profile vector table (0xhex) when it is not at base_address, such as after a bootloader header. Only when entry_point is omitted.",
+      ),
+    memory_regions: rawMemoryRegionsInputSchema
+      .optional()
+      .describe(
+        "Additional non-overlapping memory regions (SRAM, MMIO, or file-backed slices with optional vle/booke isa_mode) for PowerPC e200 raw-binary images.",
       ),
     flash_offset: espFlashAddressSchema
       .optional()
@@ -194,6 +204,7 @@ export const openBinaryTargetSelection = (
     | "base_address"
     | "architecture_variant"
     | "vector_table_address"
+    | "memory_regions"
     | "dsym_path"
     | "flash_offset"
     | "partition_table_offset"

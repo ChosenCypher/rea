@@ -139,7 +139,7 @@ export const OFFICIAL_TOOL_CONTRACTS = [
   official(
     "inspect_native_instruction",
     evidenceEffects,
-    "Inspect bytes, mnemonic, operand tokens, flow and typed incoming/outgoing references at one code/data address. Ghidra preserves the query and separately reports a containing listed instruction/data object; unlisted memory is not decoded. References do not establish runtime access, and token-only operands do not establish memory decomposition. Use inspect_native_data_type at a data object's start for layout, without inferring a selected field. Retained references use inspect_analysis_view kind native-instruction-references; null coverage is unavailable or unrecorded.",
+    "Inspect bytes, length, mnemonic, operand tokens, flow, branch conditions, P-code, semantic completeness and typed incoming/outgoing references at one code/data address. Ghidra preserves the query, exposes per-address decoder context (including PowerPC vle), reports unimplemented or opaque CALLOTHER P-code semantics and bounded unlisted bytes explicitly, validates PowerPC VLE/Book E conditional branch encodings without normalizing provider disagreements, and separately reports a containing listed instruction/data object; unlisted memory is not decoded. References do not establish runtime access, and token-only operands do not establish memory decomposition. Use inspect_native_data_type at a data object's start for layout, without inferring a selected field. Retained references use inspect_analysis_view kind native-instruction-references; null coverage is unavailable or unrecorded.",
     nativeInstructionInputSchema,
   ),
   official(

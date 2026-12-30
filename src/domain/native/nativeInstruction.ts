@@ -1,6 +1,70 @@
 import { z } from "zod";
 import { nativeDocumentNameSchema } from "./nativeDocument.js";
 import { nativeReferenceMmioSchema } from "./nativeReferenceMmio.js";
+import { powerPcBranchValidationSchema } from "./powerpcVleBranch.js";
+
+export const nativePcodeVarnodeSchema = z.strictObject({
+  space: z.string().min(1),
+  address: z.string().min(1),
+  size: z.int().positive(),
+  register: z.string().min(1).nullable(),
+  value: z.string().min(1).nullable(),
+});
+
+export const nativePcodeOpSchema = z.strictObject({
+  index: z.int().nonnegative(),
+  opcode: z.string().min(1),
+  output: nativePcodeVarnodeSchema.nullable(),
+  inputs: z.array(nativePcodeVarnodeSchema),
+});
+
+export const nativeInstructionSemanticsSchema = z.strictObject({
+  status: z.enum([
+    "modeled",
+    "unimplemented",
+    "opaque-callother",
+    "empty",
+    "not-decoded",
+  ]),
+  unimplemented_opcodes: z.array(z.string().min(1)),
+  callother_ops: z.array(z.string().min(1)),
+  notes: z.array(z.string().min(1)),
+});
+
+export const nativeBranchConditionSchema = z.strictObject({
+  mnemonic: z.string().min(1),
+  condition: z.string().min(1).nullable(),
+  sense: z.enum(["true", "false", "ctr-nonzero", "ctr-zero"]).nullable(),
+  cr_field: z.int().min(0).max(7).nullable(),
+  cr_bit: z.enum(["lt", "gt", "eq", "so"]).nullable(),
+  pcode_condition_varnode: nativePcodeVarnodeSchema
+    .nullable()
+    .describe(
+      "Condition input varnode of the P-code CBRANCH at pcode_cbranch_op_index; check pcode_condition_polarity and pcode_cbranch_target rather than assuming nonzero means branch-taken.",
+    ),
+  pcode_cbranch_op_index: z
+    .int()
+    .nonnegative()
+    .nullable()
+    .describe(
+      "Index into pcode[] of the CBRANCH operation that consumes pcode_condition_varnode; null when no CBRANCH was observed.",
+    ),
+  pcode_cbranch_target: z
+    .string()
+    .min(1)
+    .nullable()
+    .describe(
+      "Canonical memory address jumped to when pcode_condition_varnode is nonzero; null when no CBRANCH was observed or the CBRANCH uses an intra-instruction relative P-code offset.",
+    ),
+  pcode_condition_polarity: z
+    .enum(["branch-taken", "branch-not-taken-fallthrough", "other"])
+    .nullable()
+    .describe(
+      "How pcode_condition_varnode being nonzero relates to the architectural branch: branch-taken jumps to target_address; branch-not-taken-fallthrough jumps to instruction fallthrough (so target_address is taken when zero, the inverse of condition); other targets neither.",
+    ),
+  target_address: z.string().min(1).nullable(),
+  source: z.enum(["ghidra-instruction-pcode", "ghidra-listing"]),
+});
 
 export const nativeInstructionInputSchema = z.strictObject({
   address: z.string().min(1),
@@ -106,9 +170,38 @@ export const nativeInstructionSchema = z.strictObject({
       "Observed per-address decoder context. Null means no value was available; omission means the provider does not expose this facet for the program architecture. The separate mode field retains the program language variant.",
     ),
   bytes: z.string().nullable(),
+  unlisted_bytes: z
+    .string()
+    .regex(/^[a-f0-9]+$/u)
+    .nullable()
+    .optional()
+    .describe(
+      "Bounded raw bytes observed in initialized memory when status is not-in-listing so unsupported or undecoded encodings remain visible.",
+    ),
   length: z.int().positive().nullable(),
   mnemonic: z.string().nullable(),
   raw_disassembly: z.string().nullable(),
+  pcode: z
+    .array(nativePcodeOpSchema)
+    .optional()
+    .describe(
+      "Raw provider P-code operations emitted for this decoded instruction; omitted by providers that do not expose instruction P-code.",
+    ),
+  semantics: nativeInstructionSemanticsSchema
+    .optional()
+    .describe(
+      "Explicit semantic status reporting unimplemented P-code, opaque CALLOTHER userops, empty P-code, or undecoded bytes.",
+    ),
+  branch_condition: nativeBranchConditionSchema
+    .optional()
+    .describe(
+      "Structured provider-observed branch condition and target facts for conditional branch instructions.",
+    ),
+  branch_validation: powerPcBranchValidationSchema
+    .optional()
+    .describe(
+      "Independent PowerPC VLE/Book E architectural branch decoding compared against provider output; disagreements are preserved without normalization.",
+    ),
   operands: z.array(
     z.strictObject({
       index: z.int().nonnegative(),

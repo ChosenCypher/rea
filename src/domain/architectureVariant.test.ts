@@ -45,7 +45,7 @@ describe.each(ARCHITECTURE_VARIANT_NAMES)("architecture variant %s", (name) => {
     },
   );
 
-  it("requires a base, which lets the entry be omitted", () => {
+  it("requires a base, and omits entry only when the variant has a vector table", () => {
     const selection = {
       format: "raw-binary",
       architecture: row.architecture,
@@ -53,6 +53,20 @@ describe.each(ARCHITECTURE_VARIANT_NAMES)("architecture variant %s", (name) => {
     } as const;
     expect(
       rawBinarySelectionError({ ...selection, baseAddress: "0x8000000" }),
+    ).toEqual(
+      row.vectorTable
+        ? undefined
+        : {
+            field: "entry_point",
+            message: stating(name, "entry_point"),
+          },
+    );
+    expect(
+      rawBinarySelectionError({
+        ...selection,
+        baseAddress: "0x8000000",
+        entryPoint: "0x8000000",
+      }),
     ).toBeUndefined();
     for (const unbased of [
       selection,
@@ -66,13 +80,19 @@ describe.each(ARCHITECTURE_VARIANT_NAMES)("architecture variant %s", (name) => {
 });
 
 describe("architecture variant vocabulary", () => {
-  it.each(["cortex-m", "ARMv7-M", "armv7m", "armv8-m", "armv8.1m.main", ""])(
-    "accepts no spelling outside the table: %j",
-    (spelling) => {
-      expect(architectureVariantSchema.safeParse(spelling).success).toBe(false);
-      expect(architectureVariantRow(spelling)).toBeUndefined();
-    },
-  );
+  it.each([
+    "cortex-m",
+    "ARMv7-M",
+    "armv7m",
+    "armv8-m",
+    "armv8.1m.main",
+    "e200",
+    "vle",
+    "",
+  ])("accepts no spelling outside the table: %j", (spelling) => {
+    expect(architectureVariantSchema.safeParse(spelling).success).toBe(false);
+    expect(architectureVariantRow(spelling)).toBeUndefined();
+  });
 });
 
 describe("persisted architecture variant names", () => {
@@ -83,6 +103,8 @@ describe("persisted architecture variant names", () => {
     "armv8-m.base",
     "armv8-m.main",
     "armv8.1-m.main",
+    "e200-vle",
+    "e200-booke",
   ])("keeps %s readable in segments Evidence", (name) => {
     expect(
       nativeSegmentsLoadImageSchema.shape.architecture_variant.safeParse(name)
